@@ -1,0 +1,75 @@
+# MythCrawl CLI Configuration (Phase A0 + Multi-Role Reference-First + ScopeWeaver Bridge)
+target_url: "http://127.0.0.1:3000"
+scope_hosts:
+  - "127.0.0.1:3000"
+  - "localhost:3000"
+
+# write_mode:
+#   capture_only -> non-GET requests are captured in full and answered with a safe Virtual 200 OK
+#   read_only    -> skip dangerous actions and abort non-GET requests
+#   active       -> allow real non-GET requests (use ONLY on disposable local labs!)
+write_mode: "capture_only"
+output_dir: "./output"
+headless: true
+browser_channel: "auto" # auto | chromium | msedge | chrome
+viewport:
+  width: 1280
+  height: 800
+
+# Optional UI screenshot spotlight for Excel rows
+capture_screenshots: false
+
+# Role definitions ordered by privilege_rank (0 = highest privilege, runs first as R0 master)
+roles:
+  - label: "admin"
+    privilege_rank: 0
+    account_ref: "admin@example.local"
+    budget_multiplier: 1.5
+    login:
+      login_url: "http://127.0.0.1:3000/#/login"
+      username_selector: "input[name='email'], #email"
+      password_selector: "input[name='password'], #password"
+      submit_selector: "button[type='submit'], #loginButton"
+      username: "admin@example.local"
+      password: "admin-password"
+      success_marker_selector: "[data-testid='user-menu'], .logged-in-badge"
+      success_url_not_contains: "login"
+    storage_state_path: "./output/sessions/admin_state.json"
+
+  - label: "customer"
+    privilege_rank: 1
+    account_ref: "customer@example.local"
+    budget_multiplier: 1.0
+    login:
+      login_url: "http://127.0.0.1:3000/#/login"
+      username_selector: "input[name='email'], #email"
+      password_selector: "input[name='password'], #password"
+      submit_selector: "button[type='submit'], #loginButton"
+      username: "customer@example.local"
+      password: "customer-password"
+      success_marker_selector: "[data-testid='user-menu'], .logged-in-badge"
+      success_url_not_contains: "login"
+    storage_state_path: "./output/sessions/customer_state.json"
+
+budget:
+  max_time_seconds: 300
+  max_states: 80
+  max_actions: 250
+  max_depth: 5
+  max_pagination_pages: 3
+  max_table_rows: 2
+  max_scroll_steps: 4
+  baseline_polling_seconds: 2.5
+
+# Central ScopeWeaver + Thin AI Gateway integration (optional; CLI works 100% with --no-llm)
+weaver:
+  enabled: false
+  server_url: "http://127.0.0.1:8088"
+  api_key: ""
+  project_name: "default-audit"
+  timeout_seconds: 8.0
+  max_llm_calls: 60
+  max_tokens: 80000
+  circuit_breaker_threshold: 3
+  cache_path: "./output/llm_cache.json"
+  sync_on_finish: false

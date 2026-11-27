@@ -1,0 +1,35 @@
+name: CI — Unit & E2E Playwright Tests
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install mythcrawl CLI & dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Install Playwright Chromium
+        run: playwright install --with-deps chromium
+
+      - name: Verify CLI dry-run gate (Phase A0)
+        run: mythcrawl scan --config config.example.yaml --dry-run
+
+      - name: Run unit & live Playwright E2E multi-role tests
+        run: pytest -v -s tests

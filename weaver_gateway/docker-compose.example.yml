@@ -1,0 +1,24 @@
+# Example central server stack: ScopeWeaver (GUI + DB + Verifier) + MythCrawl Thin AI Gateway
+services:
+  mythcrawl-ai-gateway:
+    image: python:3.12-slim
+    working_dir: /app
+    volumes:
+      - ./app.py:/app/app.py:ro
+      - gateway_data:/data
+    command: >
+      sh -c "pip install --no-cache-dir fastapi uvicorn httpx pydantic &&
+             uvicorn app:app --host 0.0.0.0 --port 8088"
+    environment:
+      - GATEWAY_API_KEYS=sw_team_member_01,sw_team_member_02
+      - LLM_BASE_URL=https://api.openai.com/v1
+      - LLM_API_KEY=${LLM_API_KEY}
+      - LLM_MODEL=gpt-4o-mini
+      - SCOPEWEAVER_URL=http://scopeweaver:8080
+      - SCOPEWEAVER_TOKEN=${SCOPEWEAVER_TOKEN}
+      - GATEWAY_CACHE_FILE=/data/shared_llm_cache.json
+    ports:
+      - "8088:8088"
+
+volumes:
+  gateway_data:

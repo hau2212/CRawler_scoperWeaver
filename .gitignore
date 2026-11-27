@@ -1,0 +1,34 @@
+# Virtual environments & Python build artifacts
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.pytest_cache/
+
+# Runtime crawl outputs, screenshots, caches & session states
+output/
+sessions/
+*_state.json
+llm_cache.json
+telemetry.jsonl
+*.xlsx
+
+# Local secrets & real credentials (NEVER commit; keep config.example.yaml tracked)
+.env
+*.env
+credentials.yaml
+config.yaml
+config.local.yaml
+secrets/
+*.key
+*.pem
+
+# OS & IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

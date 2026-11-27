@@ -1,0 +1,44 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mythcrawl"
+version = "0.1.0"
+description = "Deterministic-first Hybrid Multi-Role Web API Crawler CLI with Human-Readable UI Action Trails and ScopeWeaver AI Gateway Bridge"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+    "playwright>=1.49.0",
+    "pydantic>=2.9.0",
+    "PyYAML>=6.0.2",
+    "openpyxl>=3.1.5",
+    "httpx>=0.27.0",
+    "typer>=0.12.5",
+    "rich>=13.9.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.3.0",
+    "pytest-asyncio>=0.24.0",
+]
+gateway = [
+    "fastapi>=0.115.0",
+    "uvicorn>=0.32.0",
+]
+
+[project.scripts]
+mythcrawl = "mythcrawl.cli:app"
+
+[tool.setuptools.packages.find]
+include = ["mythcrawl*"]
+
+[tool.setuptools.package-data]
+mythcrawl = ["sensor/*.js"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+pythonpath = ["."]
+testpaths = ["tests"]
