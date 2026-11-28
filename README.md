@@ -32,15 +32,21 @@ playwright install chromium
 
 ## Lệnh CLI chính
 ```bash
+# Quét nhanh 1 trang bất kỳ chỉ bằng 1 dòng (KHÔNG cần tạo file YAML!)
+mythcrawl scan -u https://demo.owasp-juice.shop --no-llm --headed --screenshots
+
+# Quét nhanh 1 trang có sẵn Token / Cookie đăng nhập
+mythcrawl scan -u https://app.example.com -H "Authorization: Bearer <TOKEN>" --no-llm
+
+# Quét đa role (Admin -> User) bằng file config.yaml
+mythcrawl scan -c config.yaml --no-llm --screenshots
+
 # Kiểm tra cấu hình và thứ tự Role (Phase A0 gate)
 mythcrawl scan --config config.example.yaml --dry-run
 
-# Quét hoàn toàn không cần AI / ScopeWeaver, có chụp ảnh khoanh đỏ nút bấm gắn link trong Excel
-mythcrawl scan --config config.yaml --no-llm --screenshots
-
 # Kết nối với Server ScopeWeaver / Thin AI Gateway tập trung (lưu 1 lần)
 mythcrawl auth --server-url https://weaver.internal:8088 --api-key sw_team_member_01
-mythcrawl scan --config config.yaml --sync
+mythcrawl scan -u https://app.example.com --sync
 
 # Dump nhanh danh sách nút bấm theo thứ tự trực quan cho 1 URL (Phase A2 gate)
 mythcrawl inspect-dom --url http://127.0.0.1:3000

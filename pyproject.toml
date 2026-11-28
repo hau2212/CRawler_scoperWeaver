@@ -36,6 +36,7 @@ include = ["mythcrawl*"]
 
 [tool.setuptools.package-data]
 mythcrawl = ["sensor/*.js"]
+"mythcrawl.sensor" = ["*.js"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -1,17 +1,18 @@
 # Virtual environments & Python build artifacts
-.venv/
-venv/
+/.venv/
+/venv/
 __pycache__/
 *.pyc
 *.pyo
 *.egg-info/
-dist/
-build/
-.pytest_cache/
+/dist/
+/build/
+/.pytest_cache/
 
-# Runtime crawl outputs, screenshots, caches & session states
-output/
-sessions/
+# Runtime crawl outputs, screenshots, caches & session states (root-only!)
+/output/
+/scan_output/
+/sessions/
 *_state.json
 llm_cache.json
 telemetry.jsonl

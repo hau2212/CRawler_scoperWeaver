@@ -14,7 +14,7 @@ from rich.table import Table
 from mythcrawl.analysis.normalizer import merge_role_requests
 from mythcrawl.analysis.reconciler import reconcile_multi_role_runs, save_reconciliation_artifacts
 from mythcrawl.browser.driver import BrowserDriver
-from mythcrawl.config import CrawlerConfig, RoleConfig, load_config
+from mythcrawl.config import BudgetConfig, CrawlerConfig, RoleConfig, WriteMode, load_config
 from mythcrawl.engine.state_manager import build_human_action_name
 from mythcrawl.engine.traversal import TraversalEngine
 from mythcrawl.logging_utils import JsonlLogger
@@ -101,9 +101,37 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
     return report, excel_path, dashboard_url
 
 
+def _parse_headers(header_list: List[str]) -> dict[str, str]:
+    parsed: dict[str, str] = {}
+    for item in header_list:
+        if ":" in item:
+            k, v = item.split(":", 1)
+            if k.strip():
+                parsed[k.strip()] = v.strip()
+    return parsed
+
+
+def _parse_cookies(cookie_list: List[str]) -> List[dict[str, str]]:
+    parsed: List[dict[str, str]] = []
+    for item in cookie_list:
+        for chunk in item.split(";"):
+            if "=" in chunk:
+                k, v = chunk.split("=", 1)
+                if k.strip():
+                    parsed.append({"name": k.strip(), "value": v.strip()})
+    return parsed
+
+
 @app.command("scan")
 def scan_cmd(
-    config: Path = typer.Option(..., "--config", "-c", help="Path to config.yaml"),
+    url: Optional[str] = typer.Option(None, "--url", "-u", help="Target URL for quick 1-line CLI scan (no YAML needed)"),
+    config: Optional[Path] = typer.Option(None, "--config", "-c", help="Path to multi-role config.yaml"),
+    out: Optional[Path] = typer.Option(None, "--out", "-o", help="Output directory for Excel & JSON reports"),
+    write_mode: Optional[WriteMode] = typer.Option(None, "--write-mode", help="capture_only | read_only | active"),
+    headed: bool = typer.Option(False, "--headed", help="Show browser window while crawling"),
+    max_time: Optional[int] = typer.Option(None, "--max-time", help="Max time budget in seconds per role"),
+    header: List[str] = typer.Option([], "--header", "-H", help='Extra header (repeatable), e.g. -H "Authorization: Bearer ..."'),
+    cookie: List[str] = typer.Option([], "--cookie", help='Cookie (repeatable), e.g. --cookie "session=abc"'),
     dry_run: bool = typer.Option(False, "--dry-run", help="Validate config and print ordered roles without crawling"),
     no_llm: bool = typer.Option(False, "--no-llm", help="Run 100% deterministic mode (never call LLM/ScopeWeaver)"),
     screenshots: bool = typer.Option(False, "--screenshots", help="Capture spotlight screenshots for Excel rows"),
@@ -111,10 +139,59 @@ def scan_cmd(
     api_key: Optional[str] = typer.Option(None, "--api-key", help="Override API key for ScopeWeaver / AI Gateway"),
     sync: bool = typer.Option(False, "--sync", help="Push finished crawl report to ScopeWeaver central GUI"),
 ) -> None:
-    """Run deterministic-first multi-role web API crawl and build the 6-sheet Excel report."""
-    cfg = load_config(config)
+    """Run deterministic-first web API crawl and build the 6-sheet Excel report.
+
+    Quick 1-line usage:
+      mythcrawl scan -u https://example.com --no-llm --screenshots
+
+    Multi-role YAML usage:
+      mythcrawl scan -c config.yaml --no-llm
+    """
+    if config is not None:
+        cfg = load_config(config)
+        if url:
+            cfg.target_url = url
+    elif url:
+        extra_headers = _parse_headers(header)
+        cookies = _parse_cookies(cookie)
+        cfg = CrawlerConfig(
+            target_url=url,
+            write_mode=write_mode or WriteMode.CAPTURE_ONLY,
+            output_dir=str(out or Path("./output")),
+            headless=not headed,
+            capture_screenshots=screenshots,
+            roles=[
+                RoleConfig(
+                    label="user" if (extra_headers or cookies) else "guest",
+                    privilege_rank=0,
+                    extra_headers=extra_headers,
+                    cookies=cookies,
+                )
+            ],
+            budget=BudgetConfig(max_time_seconds=max_time or 120),
+        )
+    else:
+        console.print("[red]Vui lòng truyền `--url <URL>` (quét nhanh 1 dòng) hoặc `--config <config.yaml>` (quét đa role).[/red]")
+        raise typer.Exit(code=2)
+
+    if out is not None:
+        cfg.output_dir = str(out)
+    if write_mode is not None:
+        cfg.write_mode = write_mode
+    if headed:
+        cfg.headless = False
+    if max_time is not None:
+        cfg.budget.max_time_seconds = max_time
     if screenshots:
         cfg.capture_screenshots = True
+    if header and config is not None:
+        parsed_h = _parse_headers(header)
+        for r in cfg.roles:
+            r.extra_headers.update(parsed_h)
+    if cookie and config is not None:
+        parsed_c = _parse_cookies(cookie)
+        for r in cfg.roles:
+            r.cookies.extend(parsed_c)
     if weaver_url:
         cfg.weaver.server_url = weaver_url
         cfg.weaver.enabled = not no_llm
