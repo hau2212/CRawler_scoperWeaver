@@ -127,7 +127,19 @@ class BrowserDriver:
         page = await context.new_page()
         page.set_default_timeout(12000)
         page.on("dialog", lambda d: asyncio.create_task(self._handle_native_dialog(d, role.label)))
+        # Prevent stray target="_blank" tabs from piling up or stealing focus on real websites
+        context.on(
+            "page",
+            lambda p: asyncio.create_task(self._close_stray_popup_tab(p, role.label)) if p != page else None,
+        )
         return context, page
+
+    async def _close_stray_popup_tab(self, popup_page: Page, role_label: str) -> None:
+        try:
+            self.logger.log("stray_tab_closed", role=role_label, url=popup_page.url)
+            await popup_page.close()
+        except Exception:
+            pass
 
     async def _handle_native_dialog(self, dialog: Dialog, role_label: str) -> None:
         """Auto-dismiss native alert/confirm/beforeunload so browser never hangs (Phase A6)."""
@@ -280,17 +292,65 @@ class BrowserDriver:
 
     async def wait_settled(self, page: Page, settle_ms: int = 500) -> None:
         try:
+            await page.wait_for_load_state("domcontentloaded", timeout=4000)
+        except Exception:
+            pass
+        try:
             await page.wait_for_load_state("networkidle", timeout=min(3000, max(1200, settle_ms * 3)))
         except Exception:
             pass
-        await page.wait_for_timeout(settle_ms)
+        try:
+            await page.wait_for_timeout(settle_ms)
+        except Exception:
+            pass
 
     async def extract_dom_state(self, page: Page) -> dict[str, Any]:
-        # Re-inject sensor if a fresh document bypassed init_script (e.g., blank frame)
-        installed = await page.evaluate("() => !!window.__MYTHCRAWL__")
-        if not installed:
-            await page.evaluate(self._sensor_script)
-        return await page.evaluate("() => window.__MYTHCRAWL__.extractState()")
+        """Resiliently extract DOM state, retrying cleanly if a navigation destroys the JS context."""
+        last_err: Optional[Exception] = None
+        for attempt in range(4):
+            try:
+                cur_url = page.url or ""
+                if cur_url.startswith(("chrome-error://", "about:blank")):
+                    return {
+                        "url": cur_url,
+                        "route_epoch": 0,
+                        "page_title_label": "",
+                        "has_modal": False,
+                        "elements": [],
+                    }
+                installed = await page.evaluate("() => !!window.__MYTHCRAWL__")
+                if not installed:
+                    await page.evaluate(self._sensor_script)
+                return await page.evaluate("() => window.__MYTHCRAWL__.extractState()")
+            except Exception as exc:
+                last_err = exc
+                msg = str(exc).lower()
+                transient = any(
+                    hint in msg
+                    for hint in (
+                        "execution context was destroyed",
+                        "cannot find context",
+                        "frame was detached",
+                        "most likely because of a navigation",
+                    )
+                )
+                if not transient or attempt == 3:
+                    break
+                await self.wait_settled(page, settle_ms=400)
+
+        self.logger.log(
+            "extract_dom_failed",
+            level="warning",
+            url=page.url if not page.is_closed() else "",
+            error=str(last_err) if last_err else "unknown",
+        )
+        return {
+            "url": page.url if not page.is_closed() else self.config.target_url,
+            "route_epoch": 0,
+            "page_title_label": "",
+            "has_modal": False,
+            "elements": [],
+        }
 
     async def click_element(self, page: Page, el: ElementInfo, role_label: str = "") -> bool:
         """Click an element while enforcing Layer-1 logout protection (Phase A1)."""

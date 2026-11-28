@@ -108,8 +108,10 @@ class CrawlerConfig(BaseModel):
 
     @model_validator(mode="after")
     def finalize_scope_and_roles(self) -> "CrawlerConfig":
-        # Derive default scope host from target_url if omitted
-        target_netloc = urlparse(self.target_url).netloc.lower()
+        # Derive default scope host (plus www. twin) from target_url if omitted
+        target_parsed = urlparse(self.target_url)
+        target_netloc = target_parsed.netloc.lower()
+        user_provided_scope = bool(self.scope_hosts)
         normalized_hosts: List[str] = []
         for host in self.scope_hosts:
             cleaned = host.strip().lower()
@@ -119,6 +121,15 @@ class CrawlerConfig(BaseModel):
                 normalized_hosts.append(cleaned)
         if target_netloc and target_netloc not in normalized_hosts:
             normalized_hosts.insert(0, target_netloc)
+        if not user_provided_scope and target_netloc:
+            if target_netloc.startswith("www."):
+                bare = target_netloc[4:]
+                if bare and bare not in normalized_hosts:
+                    normalized_hosts.append(bare)
+            elif not target_netloc.startswith(("127.", "localhost")):
+                www_twin = "www." + target_netloc
+                if www_twin not in normalized_hosts:
+                    normalized_hosts.append(www_twin)
         self.scope_hosts = normalized_hosts
 
         # Ensure unique role labels and deterministic privilege_rank sorting (0 = highest)

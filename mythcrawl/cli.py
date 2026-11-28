@@ -72,7 +72,20 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
                     output_dir=out_dir,
                     static_js_scanner=static_scanner,
                 )
-                run_rec = await engine.run(context, page)
+                try:
+                    run_rec = await engine.run(context, page)
+                except (KeyboardInterrupt, asyncio.CancelledError):
+                    console.print(f"   [yellow]Interrupted — saving partial results for role '{role.label}'...[/yellow]")
+                    run_rec = RoleRun(
+                        role_label=role.label,
+                        privilege_rank=role.privilege_rank,
+                        account_ref=role.account_ref,
+                        stop_reason="interrupted_by_user",
+                        states_visited=len(engine.state_mgr.visited),
+                        actions_executed=engine.actions_executed,
+                        raw_requests_count=len(capture.records),
+                        live_ids=capture.get_live_ids(),
+                    )
                 merged_eps = merge_role_requests(capture.records, role_label=role.label)
 
                 if static_scanner and config.enable_static_js_scan:

@@ -248,9 +248,14 @@ class TraversalEngine:
                     self.logger.log("logout_skipped_a6", role=self.role.label, label=el.label)
                     continue
 
-                # Skip external links immediately
-                if el.href and (el.href.startswith("http://") or el.href.startswith("https://")):
-                    if not self.config.is_host_in_scope(el.href):
+                # Skip external links, OS scheme links (tel:/mailto:/javascript:), and binary file downloads
+                href_low = (el.href or "").strip().lower()
+                if href_low:
+                    if href_low.startswith(("mailto:", "tel:", "sms:", "javascript:", "blob:", "data:")):
+                        continue
+                    if re.search(r"\.(pdf|docx?|xlsx?|pptx?|zip|rar|7z|mp4|mp3|apk|exe)(\?|$)", href_low):
+                        continue
+                    if href_low.startswith(("http://", "https://")) and not self.config.is_host_in_scope(el.href):
                         continue
 
                 # Pagination cap (A4)
@@ -349,65 +354,87 @@ class TraversalEngine:
                     )
                 )
 
-                # Execute the UI interaction
-                executed = await self._execute_interaction(page, el, trigger_type)
-                if not executed:
-                    continue
-                self.actions_executed += 1
-                await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
+                # Execute the UI interaction & re-extract with full error isolation per element
+                try:
+                    executed = await self._execute_interaction(page, el, trigger_type)
+                    if not executed:
+                        continue
+                    self.actions_executed += 1
+                    await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
 
-                # Check session loss (401 or unexpected redirect to login) -> auto-relogin (A1)
-                if await self.driver.detect_session_lost(context, page, self.role, self.capture.saw_401_since_reset):
-                    self.logger.log("session_lost_detected", role=self.role.label, url=page.url)
-                    self.capture.allow_real_writes_for_login = True
-                    relogin_ok = await self.driver.perform_login(context, page, self.role)
-                    self.capture.allow_real_writes_for_login = False
-                    if relogin_ok:
-                        await self.driver.save_storage_state(context, self.role)
+                    # Recover immediately if a redirect landed on an error/out-of-scope page
+                    if (page.url or "").startswith(("chrome-error://", "about:blank")) or (
+                        (page.url or "").startswith(("http://", "https://"))
+                        and not self.config.is_host_in_scope(page.url)
+                    ):
                         await self.state_mgr.restore_state(context, page, state)
-                    continue
-
-                # Re-extract DOM to detect dropdown expansion, modal, tab change, or navigation
-                after_dom = await self.driver.extract_dom_state(page)
-                next_state, after_elements = self.state_mgr.create_state_from_dom(after_dom, parent=state, via_step=step)
-
-                # Re-attribute GET page_load requests cleanly if URL route changed
-                if next_state.url_norm != state.url_norm:
-                    self._reattribute_post_navigation_loads(
-                        state_id=next_state.id,
-                        new_url=next_state.url,
-                        new_title=next_state.page_title_label,
-                        from_step=step,
-                    )
-
-                # Dropdown / accordion revealed new elements on same URL without modal -> splice right in order (A2)
-                if el.is_dropdown_trigger and next_state.url_norm == state.url_norm and not next_state.has_modal:
-                    existing_sigs = {e.signature for e in elements}
-                    newly_revealed = [ae for ae in after_elements if ae.signature not in existing_sigs]
-                    if newly_revealed:
-                        elements[i:i] = newly_revealed
                         continue
 
-                # New state discovered -> push onto DFS stack & restore parent state to finish siblings
-                if next_state.id != state.id and not self.state_mgr.is_visited(next_state.id):
-                    same_semantic = await self._check_semantic_duplicate(next_state)
-                    if not same_semantic and next_state.depth <= self.max_depth:
-                        frontier.append(next_state)
+                    # Check session loss (401 or unexpected redirect to login) -> auto-relogin (A1)
+                    if await self.driver.detect_session_lost(context, page, self.role, self.capture.saw_401_since_reset):
+                        self.logger.log("session_lost_detected", role=self.role.label, url=page.url)
+                        self.capture.allow_real_writes_for_login = True
+                        relogin_ok = await self.driver.perform_login(context, page, self.role)
+                        self.capture.allow_real_writes_for_login = False
+                        if relogin_ok:
+                            await self.driver.save_storage_state(context, self.role)
+                            await self.state_mgr.restore_state(context, page, state)
+                        continue
 
-                if next_state.id != state.id:
-                    self.capture.set_action_context(
-                        ActionAttributionContext(
-                            state_id=state.id,
-                            page_url=state.url,
-                            page_title_label=state.page_title_label,
-                            element_signature="page_load",
-                            human_action_name=build_human_action_name(
-                                state.url, state.page_title_label, [], None, is_page_load=True
-                            ),
-                            trigger_type=TriggerType.PAGE_LOAD,
+                    # Re-extract DOM to detect dropdown expansion, modal, tab change, or navigation
+                    after_dom = await self.driver.extract_dom_state(page)
+                    next_state, after_elements = self.state_mgr.create_state_from_dom(after_dom, parent=state, via_step=step)
+
+                    # Re-attribute GET page_load requests cleanly if URL route changed
+                    if next_state.url_norm != state.url_norm:
+                        self._reattribute_post_navigation_loads(
+                            state_id=next_state.id,
+                            new_url=next_state.url,
+                            new_title=next_state.page_title_label,
+                            from_step=step,
                         )
+
+                    # Dropdown / accordion revealed new elements on same URL without modal -> splice right in order (A2)
+                    if el.is_dropdown_trigger and next_state.url_norm == state.url_norm and not next_state.has_modal:
+                        existing_sigs = {e.signature for e in elements}
+                        newly_revealed = [ae for ae in after_elements if ae.signature not in existing_sigs]
+                        if newly_revealed:
+                            elements[i:i] = newly_revealed
+                            continue
+
+                    # New state discovered -> push onto DFS stack & restore parent state to finish siblings
+                    if next_state.id != state.id and not self.state_mgr.is_visited(next_state.id):
+                        same_semantic = await self._check_semantic_duplicate(next_state)
+                        if not same_semantic and next_state.depth <= self.max_depth:
+                            frontier.append(next_state)
+
+                    if next_state.id != state.id:
+                        self.capture.set_action_context(
+                            ActionAttributionContext(
+                                state_id=state.id,
+                                page_url=state.url,
+                                page_title_label=state.page_title_label,
+                                element_signature="page_load",
+                                human_action_name=build_human_action_name(
+                                    state.url, state.page_title_label, [], None, is_page_load=True
+                                ),
+                                trigger_type=TriggerType.PAGE_LOAD,
+                            )
+                        )
+                        await self.state_mgr.restore_state(context, page, state)
+                except Exception as exc:
+                    self.logger.log(
+                        "action_step_error",
+                        role=self.role.label,
+                        level="warning",
+                        label=el.label,
+                        selector=el.css_selector,
+                        error=str(exc),
                     )
-                    await self.state_mgr.restore_state(context, page, state)
+                    try:
+                        await self.state_mgr.restore_state(context, page, state)
+                    except Exception:
+                        pass
 
             if self.stop_reason != "completed":
                 break
