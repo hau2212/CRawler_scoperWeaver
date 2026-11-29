@@ -89,11 +89,14 @@ services:
       burp-bridge:
         condition: service_started
 
-  # Optional demo target: docker compose --profile lab up -d  → http://lab:3000 inside the stack
+  # Optional demo target: docker compose --profile lab up -d
+  # Published on the host so Burp (on the host) can reach it too → target http://host.docker.internal:3000
   lab:
     <<: *mythcrawl
     command: ["mythcrawl", "lab-serve", "--host", "0.0.0.0", "--port", "3000"]
     profiles: ["lab"]
+    ports:
+      - "3000:3000"
 
 volumes:
   pgdata:

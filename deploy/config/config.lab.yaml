@@ -1,0 +1,20 @@
+# Config thử với app lab (docker compose --profile lab up -d). Chép thành config.yaml để chạy thử cả chuỗi.
+# Traffic: trình duyệt role → cổng role → Burp (máy host) → lab (cổng 3000 đã mở ra host)
+target_url: http://host.docker.internal:3000
+budget: {max_time_seconds: 90, max_states: 40, max_actions: 120, max_depth: 4}
+roles:
+  - label: admin
+    privilege_rank: 0
+    login:
+      login_url: "http://host.docker.internal:3000/#/login"
+      username_selector: "#email"
+      password_selector: "#password"
+      submit_selector: "#loginButton"
+      username: admin@lab.local
+      password: admin123
+      success_marker_selector: "[data-testid='user-menu']"
+  - label: customer
+    privilege_rank: 1
+    account_ref: customer@lab.local
+    cookies: [{name: session_role, value: customer}]
+    session_check_url: /api/auth/me
