@@ -298,6 +298,14 @@ class BrowserDriver:
                 parts.append(f"trang báo: \"{text[:300]}\"")
         except Exception:
             pass
+        try:
+            body = (await page.inner_text("body", timeout=2000))[:2000]
+            if "dropped by Burp extension" in body or ("Burp Suite" in body and "Error" in body):
+                parts.insert(0, "BURP CHẶN REQUEST: một extension trong Burp đã giữ/drop request đăng nhập "
+                                "(vd 'Action Intercept' của JCrawl) — cho phép host/đường dẫn đăng nhập trong "
+                                "extension đó hoặc tắt nó khi chạy MythCrawl")
+        except Exception:
+            pass
         if self.last_dialog.get(role.label):
             parts.append(f"hộp thoại: \"{self.last_dialog[role.label][:200]}\"")
         try:

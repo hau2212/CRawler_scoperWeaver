@@ -337,6 +337,7 @@ File `output/mythcrawl_report.xlsx` gồm 8 sheet:
 | App có SSO/MFA/captcha | Dùng `token` hoặc `thucong` |
 | `phiên/token không hợp lệ — HTTP 401` | Lấy token mới, hoặc chạy lại `mythcrawl login` |
 | Burp không thấy request | Burp đã bật? Intercept đã tắt? Đúng cổng chưa? Thử `--burp http://127.0.0.1:8080` |
+| Đăng nhập ✗, Burp có `POST /Login` không Status code / trang "Request was dropped by Burp extension" | Một extension Burp đang chặn request ghi (vd Action Intercept của JCrawl). MythCrawl đã tự giữ request ghi + duyệt trong ScopeWeaver, nên trong extension đó cho phép (ALLOW) host target, hoặc tắt lớp chặn khi chạy MythCrawl |
 | doctor: "Target qua Burp" ReadTimeout | Intercept đang bật (tắt / Forward); Burp không tới được host → Settings → Network → Connections → Hostname resolution overrides (`host.docker.internal` → `127.0.0.1` khi thử app lab); kiểm tra Upstream proxy của Burp |
 | Tag audit FAIL | Xem chi tiết trong sheet Tag audit. `session_mixup` = hai role đang dùng chung một token/cookie |
 | `Weaver: không kết nối được` | Gateway đã chạy chưa? Đúng địa chỉ, đúng key chưa? Tool vẫn chạy được, chỉ bằng thuật toán |
