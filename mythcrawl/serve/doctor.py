@@ -90,9 +90,32 @@ def check_burp_mcp(url: str, via_bridge: bool) -> Check:
     return Check(name, ok, f"{url} → HTTP {r.status_code}", hint)
 
 
+def check_target(target: str, proxy: Optional[str]) -> Check:
+    name = "Target qua Burp" if proxy else "Target (đi thẳng)"
+    try:
+        r = httpx.get(target, proxy=proxy, timeout=12, verify=False, follow_redirects=True)
+    except httpx.HTTPError as exc:
+        return Check(name, False, f"{target}: {type(exc).__name__}",
+                     "Burp không tới được target (Burp có phân giải được tên host? target có mở cổng?)" if proxy
+                     else "Container không tới được target (DNS / mạng / cổng)")
+    ok = r.status_code < 500
+    return Check(name, ok, f"{target} → HTTP {r.status_code}",
+                 "" if ok else ("Burp trả lỗi khi chuyển tiếp tới target — xem Burp Event log / Dashboard" if proxy
+                                else "Target trả lỗi máy chủ"))
+
+
 def check_http(name: str, url: str, hint: str) -> Check:
     r = httpx.get(url, timeout=8)
     return Check(name, r.status_code < 500, f"{url} → HTTP {r.status_code}", "" if r.status_code < 500 else hint)
+
+
+def _target_from_config(path: Path) -> str:
+    try:
+        from mythcrawl.config import load_config
+
+        return load_config(path, expand_env=False).target_url
+    except Exception:
+        return ""
 
 
 def run_doctor() -> List[Check]:
@@ -104,6 +127,11 @@ def run_doctor() -> List[Check]:
     checks.append(_safe(check_mitm, "mitmproxy (cổng theo role)"))
     if env.get("MYTHCRAWL_UPSTREAM"):
         checks.append(_safe(lambda: check_burp_proxy(env["MYTHCRAWL_UPSTREAM"]), "Burp proxy"))
+    target = _target_from_config(Path(cfg) if cfg else Path("config.yaml"))
+    if target:
+        checks.append(_safe(lambda: check_target(target, None), "Target (đi thẳng)"))
+        if env.get("MYTHCRAWL_UPSTREAM"):
+            checks.append(_safe(lambda: check_target(target, env["MYTHCRAWL_UPSTREAM"]), "Target qua Burp"))
     if env.get("BURP_MCP_URL"):
         checks.append(_safe(lambda: check_burp_mcp(env["BURP_MCP_URL"], via_bridge=False), "Burp MCP (trực tiếp)"))
     if env.get("BURP_BRIDGE_URL"):

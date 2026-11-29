@@ -63,6 +63,14 @@ Mỗi quyết định ảnh hưởng nhiều người ghi một mục. Không s�
   thẳng vào target (request không có tag). Sửa: named volume `swskills:/app/skills`; bootstrap đọc target/scope từ
   config và tạo rule `deny` (tool_input regex: lệnh/ code HTTP client + host target). Đã kiểm trên ScopeWeaver thật.
 
+## D-008 — Giao diện cấu hình thay cho sửa YAML; chẩn đoán đăng nhập theo từng role
+- `mythcrawl serve` phục vụ `/ui` (cùng cổng 8765, publish 127.0.0.1). Form lưu ở `<workdir>/console/form.json`,
+  bí mật ở `secrets.json` (0600), không bao giờ trả về trình duyệt; trống = giữ. Lưu → validate qua CrawlerConfig →
+  thay `session.base_config` (đóng phiên đang chạy) → cập nhật rule chặn curl trong ScopeWeaver. Lần đầu seed từ YAML.
+- "Thử đăng nhập" = `start_session(restart=True)` → kiểm tra đúng đường thật.
+- `start_session` bắt lỗi từng role; trước khi đăng nhập kiểm tra target tới được qua cổng role (báo rõ: không tới
+  được / 502 từ chuỗi proxy / bị chặn scope / sai mật khẩu-selector). `doctor` thêm "Target (đi thẳng)" và "Target qua Burp".
+
 ## Câu hỏi mở (chờ mentor)
 1. Quy trình hiện tại gắn header bằng cách nào, danh sách header đầy đủ?
 2. Bản fork ARTEX nào, có tài liệu viết skill không?

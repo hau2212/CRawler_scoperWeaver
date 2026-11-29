@@ -81,7 +81,7 @@ class RoleHandle:
 class CrawlSession:
     def __init__(
         self,
-        base_config: CrawlerConfig,
+        base_config: Optional[CrawlerConfig],
         workdir: Path,
         egress: Any = None,  # EgressRunner or None (tests / no mitmproxy)
         port_base: int = 8081,
@@ -209,6 +209,9 @@ class CrawlSession:
                     return {"already_active": True, "note": "session reused; pass restart=true to start over",
                             **self.status()}
             await self._stop_unlocked()
+            if self.base_config is None:
+                raise SessionError("No crawl configuration yet — open the MythCrawl console (http://localhost:8765/ui) "
+                                   "and save target + roles first.")
             data = self.base_config.model_dump()
             if target_url:
                 data["target_url"] = target_url
@@ -255,7 +258,10 @@ class CrawlSession:
                 h.context, h.page = await self.driver.create_role_context(h.role, load_existing_state=True)
                 await h.capture.attach(h.context, h.page)
                 h.state_mgr = StateManager(self.driver, h.role, cfg.target_url)
-                h.auth_ok, h.auth_message = await self._authenticate(h)
+                try:
+                    h.auth_ok, h.auth_message = await self._authenticate(h)
+                except Exception as exc:  # one broken role must not abort the whole session
+                    h.auth_ok, h.auth_message = False, f"{type(exc).__name__}: {str(exc).splitlines()[0][:240]}"
                 await self._refresh_egress_cookies(h)
                 result.append({"role": label, "authenticated": h.auth_ok, "message": h.auth_message,
                                "egress_port": h.port, "tags": cfg.tag_headers_for_role(h.role),
@@ -269,6 +275,10 @@ class CrawlSession:
         role = h.role
         if role.manual_login and not Path(role.storage_state_path or "").exists():
             return False, f"no saved session — run `mythcrawl login --role {role.label}` on the host first"
+        # Preflight: can this role's browser reach the target through its egress port (→ Burp → target)?
+        reach = await self._reachability(h)
+        if reach:
+            return False, reach
         h.capture.allow_real_writes_for_login = True
         h.capture.set_action_context(ActionAttributionContext(
             state_id="auth_login", page_url=self.config.target_url, element_signature="login_flow",
@@ -278,7 +288,8 @@ class CrawlSession:
         finally:
             h.capture.allow_real_writes_for_login = False
         if not ok:
-            return False, "login failed (check credentials / selectors)"
+            return False, (f"login failed at {h.page.url} — the page loaded but the login did not succeed "
+                           "(check username/password, login_url and the CSS selectors)")
         if role.session_check_url:
             res = await self._fetch(h, "GET", self._abs(role.session_check_url), {}, "")
             if not 200 <= res["status"] < 300:
@@ -286,6 +297,27 @@ class CrawlSession:
             return True, f"session check {role.session_check_url} → HTTP {res['status']}"
         return True, {"login": "logged in by script", "session": "session headers/cookies loaded",
                       "manual": "saved manual session loaded", "none": "no login needed"}[role.auth_method()]
+
+    async def _reachability(self, h: RoleHandle) -> str:
+        """'' when the target answers through the role's path; otherwise a precise network diagnosis."""
+        assert self.config is not None
+        via = f"egress port {h.port} → {self.egress.upstream or 'direct'}" if self.egress is not None else "direct"
+        try:
+            resp = await h.context.request.fetch(self.config.target_url, method="GET", timeout=15000, max_redirects=5)
+        except Exception as exc:
+            return (f"cannot reach {self.config.target_url} via {via}: {type(exc).__name__}: "
+                    f"{str(exc).splitlines()[0][:200]}")
+        if resp.status == 403 and resp.headers.get("x-mythcrawl-blocked"):
+            return f"blocked by the role port ({resp.headers.get('x-mythcrawl-blocked')}) — check scope_hosts"
+        if resp.status in (502, 503, 504):
+            body = ""
+            try:
+                body = (await resp.text())[:160].replace("\n", " ")
+            except Exception:
+                pass
+            return (f"HTTP {resp.status} from the proxy chain ({via}) — Burp/upstream could not reach "
+                    f"{self.config.target_url}. {body}")
+        return ""
 
     def _abs(self, url: str) -> str:
         from urllib.parse import urljoin

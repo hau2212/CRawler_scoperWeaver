@@ -84,6 +84,14 @@ mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Ela
 8. Khi agent muốn gửi thật một request ghi, ScopeWeaver hiện thẻ **chờ duyệt** → bạn duyệt / từ chối.
 9. Kết quả: Excel trong `deploy/output/run-*/`, Burp HTTP history, Elastic (qua Logger++).
 
+**Sửa target / scope / role bằng giao diện:** mở **http://localhost:8765/ui** (mật khẩu = `SCOPEWEAVER_ADMIN_PASSWORD`).
+Sửa mục tiêu, host trong scope, thêm/xóa/đổi thứ tự role, chọn cách đăng nhập (mật khẩu / token / cookie / không),
+tag, chế độ ghi, ngân sách → **Lưu & áp dụng** (có hiệu lực ngay, không cần khởi động lại; rule chặn curl trong
+ScopeWeaver tự cập nhật theo target mới) → **Thử đăng nhập các role** (chạy đúng đường cổng role → Burp → target, báo
+✓/✗ và lý do từng role). Mật khẩu/token được che, không hiển thị lại; để trống = giữ giá trị cũ. Lần đầu console tự
+lấy nội dung từ `config/config.yaml`; sau đó cấu hình được lưu trong `output/console/` (bí mật ở `secrets.json`).
+Tải báo cáo Excel ở mục "Kết quả gần đây".
+
 **Kiểm tra kết nối:** `docker compose exec mythcrawl mythcrawl doctor` (Burp proxy, Burp MCP, ScopeWeaver, MCP).
 
 **Cài đặt Burp (một lần):** Proxy listener nhận kết nối từ Docker (`host.docker.internal`; nếu không được thì bind

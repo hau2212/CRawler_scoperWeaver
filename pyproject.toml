@@ -43,7 +43,7 @@ include = ["mythcrawl*", "weaver_gateway*"]
 [tool.setuptools.package-data]
 mythcrawl = ["sensor/*.js"]
 "mythcrawl.sensor" = ["*.js"]
-"mythcrawl.serve" = ["skills/*/SKILL.md"]
+"mythcrawl.serve" = ["skills/*/SKILL.md", "static/*.html"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

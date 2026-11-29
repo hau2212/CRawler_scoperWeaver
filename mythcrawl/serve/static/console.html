@@ -1,0 +1,243 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MythCrawl Console</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --ink:#1d2433; --muted:#6b7385; --line:#e3e6ec; --acc:#2f5bd8; --ok:#1f8a4c; --bad:#c0392b; --warn:#b26b00; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#14171d; --card:#1c2029; --ink:#e7eaf0; --muted:#98a0b3; --line:#2c3240; --acc:#7da2ff; --ok:#4cc38a; --bad:#ff7a6b; --warn:#f0b35a; } }
+  * { box-sizing:border-box } body { margin:0; font:14px/1.45 system-ui,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--ink) }
+  header { display:flex; align-items:center; gap:12px; padding:14px 22px; border-bottom:1px solid var(--line); background:var(--card); position:sticky; top:0; z-index:5 }
+  header h1 { font-size:17px; margin:0 } header .sp { flex:1 } main { max-width:1050px; margin:18px auto; padding:0 16px 80px }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px 18px; margin-bottom:16px }
+  h2 { font-size:15px; margin:0 0 4px } .hint { color:var(--muted); font-size:12.5px; margin:0 0 12px }
+  label { display:block; font-size:12.5px; color:var(--muted); margin:8px 0 3px }
+  input, select { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:7px; background:transparent; color:var(--ink); font:inherit }
+  input:focus, select:focus { outline:2px solid color-mix(in srgb, var(--acc) 40%, transparent); border-color:var(--acc) }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:0 14px }
+  button { font:inherit; padding:7px 13px; border-radius:7px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer }
+  button.primary { background:var(--acc); border-color:var(--acc); color:#fff } button.danger { color:var(--bad) } button:disabled { opacity:.55; cursor:default }
+  .row { display:flex; gap:8px; align-items:center; margin:4px 0 } .row input { flex:1 } .row .x { flex:0 0 auto; padding:5px 9px }
+  .role { border:1px solid var(--line); border-radius:9px; padding:12px 14px; margin:10px 0; position:relative }
+  .role .top { display:flex; gap:8px; align-items:center } .role .top .tag { font-size:12px; color:var(--muted) }
+  .badge { display:inline-block; font-size:11.5px; padding:1px 7px; border-radius:20px; border:1px solid var(--line); color:var(--muted) }
+  .ok { color:var(--ok) } .bad { color:var(--bad) } .warn { color:var(--warn) }
+  details summary { cursor:pointer; color:var(--muted); font-size:12.5px; margin-top:8px }
+  table { width:100%; border-collapse:collapse; font-size:13px } td, th { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line) }
+  #toast { position:fixed; right:18px; bottom:18px; max-width:440px; padding:11px 14px; border-radius:9px; background:var(--ink); color:var(--bg); display:none; white-space:pre-line }
+  #loginBox { max-width:360px; margin:80px auto } .muted { color:var(--muted) }
+</style>
+</head>
+<body>
+<div id="loginBox" hidden>
+  <section>
+    <h2>MythCrawl Console</h2>
+    <p class="hint">Đăng nhập bằng mật khẩu admin ScopeWeaver (SCOPEWEAVER_ADMIN_PASSWORD trong .env).</p>
+    <input id="pw" type="password" placeholder="Mật khẩu" autofocus>
+    <p><button class="primary" onclick="doLogin()">Đăng nhập</button> <span id="loginErr" class="bad"></span></p>
+  </section>
+</div>
+
+<div id="app" hidden>
+<header>
+  <h1>MythCrawl Console</h1><span class="badge" id="sess">phiên: —</span><span class="sp"></span>
+  <button onclick="testLogin()" id="btnTest">Thử đăng nhập các role</button>
+  <button class="primary" onclick="save()" id="btnSave">Lưu &amp; áp dụng</button>
+</header>
+<main>
+  <section>
+    <h2>1. Mục tiêu &amp; phạm vi</h2>
+    <p class="hint">Host của URL mục tiêu tự động nằm trong scope. Request tới host ngoài scope bị chặn ngay tại cổng role.</p>
+    <label>URL mục tiêu</label><input id="target_url" placeholder="https://app.example.com">
+    <label>Host khác trong scope (vd api.example.com, files.example.com:8443, *.svc.example.com)</label>
+    <div id="scope"></div><button onclick="addRow('scope')">+ Thêm host</button>
+    <div class="grid">
+      <div><label>Chế độ ghi dữ liệu</label>
+        <select id="write_mode">
+          <option value="capture_only">capture_only — giữ request ghi, chờ duyệt (khuyên dùng)</option>
+          <option value="read_only">read_only — bỏ qua thao tác ghi</option>
+          <option value="active">active — gửi thật (chỉ lab/staging)</option>
+        </select></div>
+      <div><label>Ngân sách mỗi lần sweep / role</label>
+        <select id="preset"><option value="">(giữ nguyên)</option><option value="nhanh">nhanh · 3 phút</option><option value="vua">vừa · 10 phút</option><option value="ky">kỹ · 30 phút</option></select></div>
+      <div><label>Số vòng độ phủ</label><input id="max_rounds" type="number" min="1" max="20"></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>2. Role &amp; tài khoản</h2>
+    <p class="hint">Thứ tự = quyền từ cao xuống thấp; role thứ 1 đi ra qua cổng 8081 (máy: 18081), role 2 qua 8082 (18082)… Mật khẩu/token không bao giờ hiển thị lại: để trống = giữ giá trị đã lưu.</p>
+    <div id="roles"></div>
+    <button onclick="addRole()">+ Thêm role</button>
+  </section>
+
+  <section>
+    <h2>3. Tag</h2>
+    <p class="hint">Crawler ghi đè các header này trên MỌI request trong scope (agent không đụng tới).</p>
+    <div class="grid">
+      <div><label>Header ghi tên role</label><input id="role_header"></div>
+      <div><label>Header ghi tài khoản</label><input id="account_header"></div>
+    </div>
+    <label>Header cố định của quy trình (áp cho mọi role)</label>
+    <div id="static"></div><button onclick="addKV('static')">+ Thêm header</button>
+  </section>
+
+  <section>
+    <h2>4. Kết quả gần đây</h2>
+    <table><thead><tr><th>Lần chạy</th><th>Báo cáo</th></tr></thead><tbody id="runs"><tr><td colspan="2" class="muted">—</td></tr></tbody></table>
+  </section>
+  <section id="testBox" hidden><h2>Kết quả thử đăng nhập</h2><table><tbody id="testRes"></tbody></table></section>
+</main>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let state = { form: null };
+
+function toast(msg, ms = 4500) { const t = $("toast"); t.textContent = msg; t.style.display = "block"; clearTimeout(t._h); t._h = setTimeout(() => t.style.display = "none", ms); }
+async function api(path, opts = {}) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, credentials: "same-origin", ...opts });
+  const data = await r.json().catch(() => ({}));
+  if (r.status === 401) { showLogin(); throw new Error("Chưa đăng nhập"); }
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+function showLogin() { $("app").hidden = true; $("loginBox").hidden = false; }
+async function doLogin() {
+  try { await api("/ui/api/login", { method: "POST", body: JSON.stringify({ password: $("pw").value }) }); $("loginErr").textContent = ""; init(); }
+  catch (e) { $("loginErr").textContent = e.message; }
+}
+$("pw").addEventListener("keydown", (e) => { if (e.key === "Enter") doLogin(); });
+
+// ---------- generic rows
+function addRow(box, value = "") {
+  const d = document.createElement("div"); d.className = "row";
+  d.innerHTML = `<input value="${esc(value)}"><button class="x" title="Xóa">✕</button>`;
+  d.querySelector("button").onclick = () => d.remove(); $(box).appendChild(d);
+}
+function addKV(box, k = "", v = "", el = null) {
+  const d = document.createElement("div"); d.className = "row";
+  d.innerHTML = `<input placeholder="Tên header" value="${esc(k)}"><input placeholder="Giá trị" value="${esc(v)}"><button class="x">✕</button>`;
+  d.querySelector("button").onclick = () => d.remove(); (el || $(box)).appendChild(d);
+}
+function readRows(box) { return [...$(box).querySelectorAll(".row input")].map(i => i.value.trim()).filter(Boolean); }
+function readKV(el) { const o = {}; el.querySelectorAll(".row").forEach(r => { const [k, v] = r.querySelectorAll("input"); if (k.value.trim()) o[k.value.trim()] = v.value; }); return o; }
+function esc(s) { return String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])); }
+
+// ---------- roles
+function secretRow(kind, item = {}) {
+  const d = document.createElement("div"); d.className = "row"; d.dataset.ref = item.ref || "";
+  const ph = item.set ? "•••• đã lưu — để trống để giữ" : (kind === "headers" ? "vd Bearer eyJ..." : "giá trị cookie");
+  d.innerHTML = `<input placeholder="${kind === "headers" ? "Tên header (vd Authorization)" : "Tên cookie (vd SESSION)"}" value="${esc(item.name || "")}"><input type="password" placeholder="${ph}"><button class="x">✕</button>`;
+  d.querySelector("button").onclick = () => d.remove(); return d;
+}
+function addRole(r = null) {
+  r = r || { label: "", auth: "password", password: {}, headers: [], cookies: [], tag_headers: {} };
+  const el = document.createElement("div"); el.className = "role";
+  el.innerHTML = `
+    <div class="top"><b class="num"></b><input class="label" placeholder="tên role (vd admin)" style="max-width:220px" value="${esc(r.label)}">
+      <span class="tag"></span><span style="flex:1"></span>
+      <button class="up" title="Lên">↑</button><button class="down" title="Xuống">↓</button><button class="danger del">Xóa</button></div>
+    <div class="grid">
+      <div><label>Cách xác thực</label><select class="auth">
+        <option value="password">Mật khẩu — tool tự điền form đăng nhập</option>
+        <option value="token">Token / header (SSO, MFA, JWT)</option>
+        <option value="cookie">Cookie phiên (SSO, MFA)</option>
+        <option value="none">Không đăng nhập</option></select></div>
+      <div><label>Tên tài khoản (ghi vào X-Account-Tag)</label><input class="account_ref" value="${esc(r.account_ref || "")}" placeholder="mặc định = username"></div>
+      <div><label>API kiểm tra phiên còn hạn (vd /api/me)</label><input class="session_check_url" value="${esc(r.session_check_url || "")}"></div>
+    </div>
+    <div class="m-password"><div class="grid">
+      <div><label>URL trang đăng nhập</label><input class="login_url" value="${esc(r.login_url || "")}" placeholder="https://app.example.com/login"></div>
+      <div><label>Username / email</label><input class="username" value="${esc(r.username || "")}"></div>
+      <div><label>Mật khẩu</label><input class="password" type="password" placeholder="${r.password && r.password.set ? "•••• đã lưu — để trống để giữ" : ""}"></div></div>
+      <details><summary>Selector form đăng nhập (chỉ khai khi tool không tự dò được)</summary><div class="grid">
+        <div><label>Ô username</label><input class="username_selector" value="${esc(r.username_selector || "")}" placeholder="tự dò"></div>
+        <div><label>Ô mật khẩu</label><input class="password_selector" value="${esc(r.password_selector || "")}" placeholder="tự dò"></div>
+        <div><label>Nút đăng nhập</label><input class="submit_selector" value="${esc(r.submit_selector || "")}" placeholder="tự dò"></div>
+        <div><label>Phần tử chỉ có khi đã đăng nhập</label><input class="success_marker_selector" value="${esc(r.success_marker_selector || "")}" placeholder="vd .user-menu"></div></div></details>
+    </div>
+    <div class="m-token"><label>Header phiên (lấy từ DevTools → Network)</label><div class="hdrs"></div><button class="addH">+ Header</button></div>
+    <div class="m-cookie"><label>Cookie phiên (DevTools → Application → Cookies)</label><div class="cks"></div><button class="addC">+ Cookie</button></div>
+    <details><summary>Tag riêng cho role này</summary><div class="tagkv"></div><button class="addT">+ Tag</button></details>`;
+  const auth = el.querySelector(".auth"); auth.value = r.auth || "password";
+  const sync = () => { const v = auth.value;
+    el.querySelector(".m-password").hidden = v !== "password"; el.querySelector(".m-token").hidden = v !== "token";
+    el.querySelector(".m-cookie").hidden = v !== "cookie";
+    if (v === "token" && !el.querySelector(".hdrs .row")) el.querySelector(".hdrs").appendChild(secretRow("headers", { name: "Authorization" }));
+    if (v === "cookie" && !el.querySelector(".cks .row")) el.querySelector(".cks").appendChild(secretRow("cookies")); };
+  auth.onchange = sync;
+  (r.headers || []).forEach(h => el.querySelector(".hdrs").appendChild(secretRow("headers", h)));
+  (r.cookies || []).forEach(c => el.querySelector(".cks").appendChild(secretRow("cookies", c)));
+  if (r.auth === "token" && !(r.headers || []).length) el.querySelector(".hdrs").appendChild(secretRow("headers", { name: "Authorization" }));
+  el.querySelector(".addH").onclick = () => el.querySelector(".hdrs").appendChild(secretRow("headers"));
+  el.querySelector(".addC").onclick = () => el.querySelector(".cks").appendChild(secretRow("cookies"));
+  Object.entries(r.tag_headers || {}).forEach(([k, v]) => addKV(null, k, v, el.querySelector(".tagkv")));
+  el.querySelector(".addT").onclick = () => addKV(null, "", "", el.querySelector(".tagkv"));
+  el.querySelector(".del").onclick = () => { el.remove(); renumber(); };
+  el.querySelector(".up").onclick = () => { if (el.previousElementSibling) el.parentNode.insertBefore(el, el.previousElementSibling); renumber(); };
+  el.querySelector(".down").onclick = () => { if (el.nextElementSibling) el.parentNode.insertBefore(el.nextElementSibling, el); renumber(); };
+  el._pwRef = (r.password || {}).ref || "";
+  $("roles").appendChild(el); sync(); renumber();
+}
+function renumber() {
+  [...$("roles").children].forEach((el, i) => { el.querySelector(".num").textContent = "R" + i;
+    el.querySelector(".tag").textContent = `cổng 808${1 + i} · máy 1808${1 + i}${i === 0 ? " · quyền cao nhất" : ""}`; });
+}
+function readRole(el) {
+  const g = (c) => el.querySelector("." + c).value.trim();
+  const sec = (box, kind) => [...el.querySelectorAll(box + " .row")].map(r => { const [n, v] = r.querySelectorAll("input"); return { name: n.value.trim(), value: v.value, ref: r.dataset.ref }; }).filter(x => x.name);
+  return { label: g("label"), auth: el.querySelector(".auth").value, account_ref: g("account_ref"), session_check_url: g("session_check_url"),
+    login_url: g("login_url"), username: g("username"), password: { value: el.querySelector(".password").value, ref: el._pwRef },
+    username_selector: g("username_selector"), password_selector: g("password_selector"), submit_selector: g("submit_selector"),
+    success_marker_selector: g("success_marker_selector"), headers: sec(".hdrs", "headers"), cookies: sec(".cks", "cookies"),
+    tag_headers: readKV(el.querySelector(".tagkv")) };
+}
+
+// ---------- load / save
+function fill(form) {
+  state.form = form;
+  $("target_url").value = form.target_url || ""; $("scope").innerHTML = ""; (form.scope_hosts || []).forEach(h => addRow("scope", h));
+  $("write_mode").value = form.write_mode || "capture_only"; $("max_rounds").value = (form.coverage || {}).max_rounds || 4; $("preset").value = "";
+  const t = form.tagging || {}; $("role_header").value = t.role_header || "X-Role-Tag"; $("account_header").value = t.account_header || "X-Account-Tag";
+  $("static").innerHTML = ""; Object.entries(t.static_headers || {}).forEach(([k, v]) => addKV("static", k, v));
+  $("roles").innerHTML = ""; (form.roles || []).forEach(addRole); if (!(form.roles || []).length) addRole();
+}
+function collect() {
+  return { target_url: $("target_url").value.trim(), scope_hosts: readRows("scope"), write_mode: $("write_mode").value,
+    budget_preset: $("preset").value, budget: (state.form || {}).budget || {},
+    coverage: { ...((state.form || {}).coverage || {}), max_rounds: parseInt($("max_rounds").value || "4", 10) },
+    tagging: { role_header: $("role_header").value.trim(), account_header: $("account_header").value.trim(), static_headers: readKV($("static")) },
+    roles: [...$("roles").children].map(readRole) };
+}
+async function save() {
+  $("btnSave").disabled = true;
+  try { const r = await api("/ui/api/config", { method: "PUT", body: JSON.stringify(collect()) }); fill(r.form);
+    toast("✓ Đã lưu và áp dụng." + (r.warnings.length ? "\n" + r.warnings.join("\n") : "")); refreshStatus(); }
+  catch (e) { toast("✗ " + e.message, 8000); } finally { $("btnSave").disabled = false; }
+}
+async function testLogin() {
+  $("btnTest").disabled = true; $("btnTest").textContent = "Đang thử (mở trình duyệt từng role)…";
+  try { const r = await api("/ui/api/test-login", { method: "POST", body: "{}" });
+    $("testBox").hidden = false;
+    $("testRes").innerHTML = (r.roles || []).map(x => `<tr><td><b>${esc(x.role)}</b><br><span class="muted">cổng ${x.egress_port}</span></td>
+      <td class="${x.authenticated ? "ok" : "bad"}">${x.authenticated ? "✓" : "✗"} ${esc(x.message)}</td></tr>`).join("");
+    refreshStatus(); }
+  catch (e) { toast("✗ " + e.message, 8000); } finally { $("btnTest").disabled = false; $("btnTest").textContent = "Thử đăng nhập các role"; }
+}
+async function refreshStatus() {
+  try { const s = await api("/ui/api/status");
+    const ss = s.session; $("sess").textContent = ss.active ? `phiên: đang chạy · ${ss.roles.length} role · ${ss.held_pending} request chờ duyệt` : "phiên: chưa mở";
+    $("runs").innerHTML = s.runs.length ? s.runs.map(r => `<tr><td>${r.run}</td><td>${r.excel ? `<a href="/ui/api/report/${r.run}">Tải Excel</a>` : '<span class="muted">chưa có</span>'}</td></tr>`).join("")
+      : '<tr><td colspan="2" class="muted">Chưa có lần chạy nào</td></tr>'; } catch (e) {}
+}
+async function init() {
+  try { const c = await api("/ui/api/config"); $("loginBox").hidden = true; $("app").hidden = false; fill(c.form || {}); refreshStatus(); setInterval(refreshStatus, 10000); }
+  catch (e) { if (e.message !== "Chưa đăng nhập") toast("✗ " + e.message, 8000); }
+}
+init();
+</script>
+</body>
+</html>

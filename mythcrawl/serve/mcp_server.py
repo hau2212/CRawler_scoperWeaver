@@ -157,7 +157,7 @@ class BearerAuth:
         await self.app(scope, receive, send)
 
 
-def build_app(session: CrawlSession, token: str):
+def build_app(session: CrawlSession, token: str, extra_routes: Optional[list] = None):
     mcp = build_mcp(session)
     app = mcp.streamable_http_app(
         transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
@@ -168,6 +168,8 @@ def build_app(session: CrawlSession, token: str):
         return JSONResponse({"status": "ok", "service": "mythcrawl", "session": session.status()})
 
     app.router.routes.append(Route("/health", health))
+    for route in extra_routes or []:
+        app.router.routes.append(route)
     return BearerAuth(app, token), mcp
 
 
@@ -175,16 +177,19 @@ def run_server(config_path: Path, host: str, port: int, token: str, workdir: Pat
                upstream: Optional[str], port_base: int, egress_enabled: bool = True) -> None:
     import uvicorn
 
-    from mythcrawl.config import load_config
+    from mythcrawl.serve.console import ConsoleStore, build_console_routes
 
-    config = load_config(config_path)
+    # Config comes from the web console (<workdir>/console); first start seeds it from the mounted YAML
+    store = ConsoleStore(workdir / "console", seed_config=config_path)
+    config = store.load()
     egress = None
     if egress_enabled:
         from mythcrawl.serve.egress_runner import EgressRunner
 
         egress = EgressRunner(workdir / "egress", bind_host=egress_bind, upstream=upstream or None)
     session = CrawlSession(config, workdir, egress=egress, port_base=port_base)
-    app, _ = build_app(session, token)
+    ui_password = os.environ.get("MYTHCRAWL_UI_PASSWORD") or os.environ.get("SCOPEWEAVER_ADMIN_PASSWORD", "")
+    app, _ = build_app(session, token, build_console_routes(session, store, ui_password))
     uvicorn.run(app, host=host, port=port, log_level=os.environ.get("MYTHCRAWL_LOG_LEVEL", "warning"))
 
 

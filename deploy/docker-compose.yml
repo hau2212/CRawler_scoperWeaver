@@ -67,6 +67,8 @@ services:
       - ./config:/config:ro
       - ./output:/data
     ports:
+      # Giao diện cấu hình MythCrawl: http://localhost:8765/ui (đăng nhập bằng SCOPEWEAVER_ADMIN_PASSWORD)
+      - "127.0.0.1:${CONSOLE_PORT:-8765}:8765"
       # Cổng role ra máy host (role 1 = 18081, role 2 = 18082, …) cho tester dùng curl / Burp Repeater.
       # Đổi dải trong .env nếu trùng cổng: ROLE_PORTS_HOST=28081-28085 (luôn 5 cổng, ứng với 8081-8085 bên trong)
       - "127.0.0.1:${ROLE_PORTS_HOST:-18081-18085}:8081-8085"

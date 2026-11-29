@@ -510,9 +510,8 @@ def serve_cmd(
     token = os.environ.get("MYTHCRAWL_MCP_TOKEN", "")
     if not token:
         console.print("[yellow]! Chưa đặt MYTHCRAWL_MCP_TOKEN — MCP server không yêu cầu xác thực.[/yellow]")
-    if not config.exists():
-        console.print(f"[red]Không thấy file config {config}[/red] (tạo bằng `mythcrawl init`)")
-        raise typer.Exit(code=2)
+    if not config.exists() and not (workdir / "console" / "form.json").exists():
+        console.print(f"[yellow]! Chưa có config ({config}) — cấu hình qua giao diện http://{host}:{port}/ui[/yellow]")
     egress = not no_egress
     if egress:
         try:
@@ -520,7 +519,7 @@ def serve_cmd(
         except ImportError:
             console.print("[yellow]! Chưa cài mitmproxy — chạy không có cổng role (pipx inject mythcrawl mitmproxy).[/yellow]")
             egress = False
-    console.print(f"[bold magenta]MythCrawl serve[/bold magenta] MCP: http://{host}:{port}/mcp · health: /health")
+    console.print(f"[bold magenta]MythCrawl serve[/bold magenta] MCP: http://{host}:{port}/mcp · giao diện: /ui · health: /health")
     if egress:
         console.print(f"Cổng role từ {port_base} trên {egress_bind} → upstream {upstream or '(đi thẳng)'}")
     run_server(config, host, port, token, workdir, egress_bind, upstream, port_base, egress_enabled=egress)
