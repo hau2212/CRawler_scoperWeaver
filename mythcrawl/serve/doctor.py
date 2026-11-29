@@ -95,9 +95,15 @@ def check_target(target: str, proxy: Optional[str]) -> Check:
     try:
         r = httpx.get(target, proxy=proxy, timeout=12, verify=False, follow_redirects=True)
     except httpx.HTTPError as exc:
-        return Check(name, False, f"{target}: {type(exc).__name__}",
-                     "Burp không tới được target (Burp có phân giải được tên host? target có mở cổng?)" if proxy
-                     else "Container không tới được target (DNS / mạng / cổng)")
+        if proxy and isinstance(exc, httpx.TimeoutException):
+            hint = ("Burp nhận request nhưng không trả lời: (1) Proxy → Intercept đang ON? tắt đi / Forward request "
+                    "đang treo; (2) Windows không tới được host này → Burp Settings → Network → Connections → Hostname "
+                    "resolution overrides (vd host.docker.internal → 127.0.0.1); (3) Burp có Upstream proxy chặn")
+        elif proxy:
+            hint = "Burp không tới được target (Burp có phân giải được tên host? target có mở cổng?)"
+        else:
+            hint = "Container không tới được target (DNS / mạng / cổng)"
+        return Check(name, False, f"{target}: {type(exc).__name__}", hint)
     ok = r.status_code < 500
     return Check(name, ok, f"{target} → HTTP {r.status_code}",
                  "" if ok else ("Burp trả lỗi khi chuyển tiếp tới target — xem Burp Event log / Dashboard" if proxy
