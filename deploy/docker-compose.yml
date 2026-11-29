@@ -53,6 +53,10 @@ services:
     command: ["mythcrawl", "serve"]
     environment:
       MYTHCRAWL_UPSTREAM: ${BURP_PROXY:-}
+      # used by `mythcrawl doctor` to check every hop from inside the stack
+      SCOPEWEAVER_URL: ${SCOPEWEAVER_URL:-http://scopeweaver:8787}
+      BURP_BRIDGE_URL: http://burp-bridge:9877
+      MYTHCRAWL_MCP_URL: http://127.0.0.1:8765
     volumes:
       - ./config:/config:ro
       - ./output:/data
