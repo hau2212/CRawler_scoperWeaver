@@ -57,7 +57,9 @@ services:
       - ./config:/config:ro
       - ./output:/data
     ports:
-      - "127.0.0.1:8081-8090:8081-8090"   # cổng role: tester dùng curl / Burp Repeater với đúng tag + phiên
+      # Cổng role ra máy host (role 1 = 18081, role 2 = 18082, …) cho tester dùng curl / Burp Repeater.
+      # Đổi dải trong .env nếu trùng cổng: ROLE_PORTS_HOST=28081-28085 (luôn 5 cổng, ứng với 8081-8085 bên trong)
+      - "127.0.0.1:${ROLE_PORTS_HOST:-18081-18085}:8081-8085"
     shm_size: "1gb"
 
   # Burp MCP only accepts Host=127.0.0.1 → this bridge rewrites it so ScopeWeaver (in Docker) can use Burp MCP

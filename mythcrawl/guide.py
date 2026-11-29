@@ -107,7 +107,7 @@ trong `.env` rồi `docker compose up -d mythcrawl burp-bridge bootstrap`.
 **Thử ngay không cần target thật:** `docker compose --profile lab up -d` rồi dùng config mẫu lab
 (chép `config/config.lab.yaml` thành `config/config.yaml`; target `http://host.docker.internal:3000`).
 
-**Cổng role cho tester:** `curl -x http://127.0.0.1:8081 https://target/api/...` → request đi ra với đúng tag + phiên
+**Cổng role cho tester:** `curl -x http://127.0.0.1:18081 https://target/api/...` (18081 = role 1, 18082 = role 2…; đổi dải bằng `ROLE_PORTS_HOST`) → request đi ra với đúng tag + phiên
 của role 1 (8082 = role 2...), qua Burp.
 """),
     ("Quy trình làm việc khuyên dùng", """

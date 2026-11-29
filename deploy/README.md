@@ -16,7 +16,7 @@ Rồi mở http://localhost:8787 → LLM (GLM…) → tạo task dùng skill `cr
 | Service | Vai trò |
 |---|---|
 | `scopeweaver` + `postgres` | Não: planner/worker + LLM, duyệt request ghi |
-| `mythcrawl` | MCP `:8765` (nội bộ) + cổng role `127.0.0.1:8081-8090` → Burp |
+| `mythcrawl` | MCP `:8765` (nội bộ) + cổng role `127.0.0.1:18081-18085` (đổi bằng `ROLE_PORTS_HOST`) → Burp |
 | `burp-bridge` | Cho ScopeWeaver dùng Burp MCP trên máy host (Burp MCP chỉ nhận Host=127.0.0.1) |
 | `bootstrap` | Chạy một lần mỗi lần `up`: khai MCP, rule, skill, proxy trong ScopeWeaver |
 | `lab` (profile `lab`) | App mẫu 2 role để thử |
