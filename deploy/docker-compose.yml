@@ -1,0 +1,100 @@
+# MythCrawl + ScopeWeaver all-in-one stack.
+#   1. cp .env.example .env   → điền mật khẩu + 2 link Burp
+#   2. cp config/config.example.yaml config/config.yaml → điền target, role, tài khoản
+#   3. docker compose up -d   → mở http://localhost:8787 (ScopeWeaver), cấu hình LLM (GLM...) trong giao diện
+# Burp + Logger++ + Burp MCP chạy trên máy host (không đóng gói được vì giấy phép Burp).
+name: mythcrawl-stack
+
+x-mythcrawl: &mythcrawl
+  image: ${MYTHCRAWL_IMAGE:-ghcr.io/hau2212/mythcrawl:latest}
+  build:
+    context: ..
+    dockerfile: Dockerfile
+  env_file: .env
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  restart: unless-stopped
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: artex
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Đặt POSTGRES_PASSWORD trong .env}
+      POSTGRES_DB: artex
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U artex -d artex"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  scopeweaver:
+    image: ${SCOPEWEAVER_IMAGE:-ghcr.io/cskwork/scopeweaver:latest}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      SCOPEWEAVER_LANGUAGE: ${SCOPEWEAVER_LANGUAGE:-en}
+      SCOPEWEAVER_PG_DSN: postgres://artex:${POSTGRES_PASSWORD}@postgres:5432/artex?sslmode=disable
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "${SCOPEWEAVER_PORT:-8787}:8787"
+    volumes:
+      - swdata:/app/data
+    restart: unless-stopped
+
+  # Hands of the agent: MCP server (:8765, internal) + one tagged egress port per role (8081...) → Burp
+  mythcrawl:
+    <<: *mythcrawl
+    command: ["mythcrawl", "serve"]
+    environment:
+      MYTHCRAWL_UPSTREAM: ${BURP_PROXY:-}
+    volumes:
+      - ./config:/config:ro
+      - ./output:/data
+    ports:
+      - "127.0.0.1:8081-8090:8081-8090"   # cổng role: tester dùng curl / Burp Repeater với đúng tag + phiên
+    shm_size: "1gb"
+
+  # Burp MCP only accepts Host=127.0.0.1 → this bridge rewrites it so ScopeWeaver (in Docker) can use Burp MCP
+  burp-bridge:
+    <<: *mythcrawl
+    command: ["mythcrawl", "burp-bridge"]
+    environment:
+      BURP_MCP_URL: ${BURP_MCP_URL:-http://host.docker.internal:9876}
+    healthcheck:
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:9877/bridge/health',timeout=4)"]
+      interval: 15s
+
+  # One-shot: registers MCP servers, approval rules, skill and proxy in ScopeWeaver (safe to re-run)
+  bootstrap:
+    <<: *mythcrawl
+    command: ["mythcrawl", "sw-bootstrap"]
+    restart: "no"
+    environment:
+      SCOPEWEAVER_URL: ${SCOPEWEAVER_URL:-http://scopeweaver:8787}
+      MYTHCRAWL_MCP_URL_FOR_SW: http://mythcrawl:8765/mcp
+      BURP_MCP_URL_FOR_SW: http://burp-bridge:9877/mcp
+      SW_GLOBAL_PROXY: ${SW_GLOBAL_PROXY:-${BURP_PROXY:-}}
+    depends_on:
+      scopeweaver:
+        condition: service_started
+        required: false
+      mythcrawl:
+        condition: service_healthy
+      burp-bridge:
+        condition: service_started
+
+  # Optional demo target: docker compose --profile lab up -d  → http://lab:3000 inside the stack
+  lab:
+    <<: *mythcrawl
+    command: ["mythcrawl", "lab-serve", "--host", "0.0.0.0", "--port", "3000"]
+    profiles: ["lab"]
+
+volumes:
+  pgdata:
+  swdata:

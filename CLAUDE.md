@@ -37,10 +37,13 @@ mythcrawl                                                 # menu interactive (h�
 pytest -q                                                 # toàn bộ test (~4-5 phút, có Playwright thật)
 mythcrawl demo                                            # demo end-to-end trên app lab (2 role)
 mythcrawl demo --burp http://127.0.0.1:8080               # demo, đẩy traffic đã gắn tag vào Burp
-mythcrawl scan -c config.yaml --no-llm                    # chạy thật
+mythcrawl scan -c config.yaml --no-llm                    # chạy thật (CLI)
+cd deploy && docker compose up -d                         # bộ đầy đủ: ScopeWeaver làm não + MythCrawl MCP + cổng role
 ```
 
 ## 5. Nguyên tắc kỹ thuật không được phá
+- **Cổng = danh tính role** (`mythcrawl/serve/egress.py`): mọi request của role đi qua cổng mitmproxy của role đó;
+  request ghi chỉ được gửi qua `send_held_request` (ScopeWeaver bắt người duyệt). Không thêm tool gửi request bỏ qua hai điều này.
 - **Tag do hạ tầng gắn, không do AI/agent gắn**: `NetworkCaptureManager._handle_route` ghi đè header tag trên mọi
   request trong scope; `service_workers="block"` để không request nào đi vòng. Tag audit (sheet "Tag audit") phải PASS.
 - **Mật khẩu/token không đưa cho LLM**: đăng nhập bằng script (`BrowserDriver.perform_login`), hoặc header/cookie

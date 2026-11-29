@@ -38,6 +38,25 @@ Mỗi quyết định ảnh hưởng nhiều người ghi một mục. Không s�
 - Giới hạn: token/phiên thủ công không tự gia hạn; storage_state không lưu sessionStorage.
 - `mythcrawl` không tham số → menu; `mythcrawl guide` = `docs/HUONG_DAN.md`.
 
+## D-006 — ScopeWeaver làm agent chính, MythCrawl là MCP server, cổng mitmproxy theo role, bộ Docker
+- ScopeWeaver = ARTEX (bản dịch). Nó là **não** (planner/worker + LLM), gọi MythCrawl qua **MCP Streamable HTTP**
+  (`mythcrawl serve`, 15 tool). MythCrawl giữ trình duyệt đã đăng nhập của từng role; mật khẩu nằm trong config của
+  MythCrawl, không qua LLM.
+- **Cổng = danh tính role**: mitmproxy mở 8081, 8082… (một cổng mỗi role), ghi đè tag + header phiên, chặn ngoài
+  scope, upstream = Burp. Trình duyệt của role và `http_request` của agent đều đi qua cổng của role; tester dùng
+  được cổng đó cho curl/Repeater. Route guard trong trình duyệt vẫn gắn tag (hai lớp).
+- **Request ghi bị giữ** (hàng chờ). Chỉ gửi qua tool `send_held_request` — ScopeWeaver interception rule `ask`
+  (tool_name chứa `send_held_request`, timeout 900 s → deny) bắt người duyệt. Rule `deny` cho
+  `mcp__burp__send_*`/`set_*` để agent không gửi traffic bỏ qua cổng role.
+- Burp MCP chỉ nhận `Host` localhost/127.0.0.1 (KtorServerManager) → `burp-bridge` đổi Host cho container.
+- `global_proxy` của ScopeWeaver (MITM 8788) → Burp, để traffic của worker ScopeWeaver cũng vào Burp.
+- Skill `crawl-api-roles` (frontmatter `mcps: mythcrawl, burp`) đóng trong gói, bootstrap đẩy lên qua API.
+- Đóng gói: `deploy/docker-compose.yml` (postgres, scopeweaver, mythcrawl, burp-bridge, bootstrap, lab). Image
+  `ghcr.io/<owner>/mythcrawl` build bằng workflow `docker.yml`. Đã chạy thử cả stack với ScopeWeaver build từ mã nguồn.
+- Giới hạn: agent chạy tool Bash riêng của ScopeWeaver vẫn có thể gửi request không tag → skill cấm + nên giới hạn
+  tool của agent; khóa mạng thật cần firewall (chưa làm). README ScopeWeaver ghi chỉ dùng cho nghiên cứu/lab — hỏi
+  mentor trước khi dùng trên hệ thống thật.
+
 ## Câu hỏi mở (chờ mentor)
 1. Quy trình hiện tại gắn header bằng cách nào, danh sách header đầy đủ?
 2. Bản fork ARTEX nào, có tài liệu viết skill không?

@@ -23,6 +23,12 @@ dev = [
     "pytest>=8.3.0",
     "pytest-asyncio>=0.24.0",
 ]
+serve = [
+    "mcp>=2.3,<3",
+    "mitmproxy>=11",
+    "uvicorn>=0.32.0",
+    "starlette>=0.40",
+]
 gateway = [
     "fastapi>=0.115.0",
     "uvicorn>=0.32.0",
@@ -37,6 +43,7 @@ include = ["mythcrawl*", "weaver_gateway*"]
 [tool.setuptools.package-data]
 mythcrawl = ["sensor/*.js"]
 "mythcrawl.sensor" = ["*.js"]
+"mythcrawl.serve" = ["skills/*/SKILL.md"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

@@ -12,6 +12,29 @@ ScopeWeaver (scope, T-05) ──► mythcrawl scan  ◄── ARTEX skill (T-06)
    capture records ─► normalizer ─► reconciler ─► coverage + tag audit ─► Excel / JSON
 ```
 
+## Chế độ chính: ScopeWeaver làm não (D-006)
+
+```
+ScopeWeaver (planner/worker + LLM + skill crawl-api-roles + rule duyệt)
+   │ MCP /mcp (Bearer)                    │ MCP qua burp-bridge (Host → 127.0.0.1)
+   ▼                                      ▼
+mythcrawl serve ── CrawlSession ──► trình duyệt mỗi role ──► cổng role (mitmproxy: tag + phiên + scope) ──► Burp ──► target
+                    └─ hàng chờ request ghi ── send_held_request (người duyệt) ─┘
+```
+
+| Module | Trách nhiệm |
+|---|---|
+| `mythcrawl/serve/mcp_server.py` | 15 tool MCP, xác thực Bearer, `/health` |
+| `mythcrawl/serve/session.py` | `CrawlSession`: trình duyệt + đăng nhập từng role, sweep, snapshot/click/fill, http_request, hàng chờ, report |
+| `mythcrawl/serve/egress.py`, `mitm_addon.py`, `egress_runner.py` | Cổng theo role (mitmproxy): ghi đè tag/phiên, chặn scope, nhật ký |
+| `mythcrawl/serve/burp_bridge.py` | Cầu nối Burp MCP cho container |
+| `mythcrawl/serve/sw_bootstrap.py` | Cài đặt ScopeWeaver qua API (MCP, rule, skill, global_proxy) |
+| `mythcrawl/serve/doctor.py` | Kiểm tra kết nối từng chặng |
+| `mythcrawl/serve/skills/crawl-api-roles/SKILL.md` | Quy trình cho agent |
+| `deploy/` | docker-compose trọn gói |
+
+## Module lõi
+
 | Module | Trách nhiệm | Task liên quan |
 |---|---|---|
 | `mythcrawl/config.py` | Cấu hình (hợp đồng chung — chỉ thêm field) | mọi task |

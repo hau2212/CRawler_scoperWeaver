@@ -8,7 +8,7 @@ import re
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlparse
 
 from playwright.async_api import BrowserContext, Page, Request, Response, Route
@@ -105,12 +105,15 @@ class NetworkCaptureManager:
         static_js_scanner: Optional[StaticJsScanner] = None,
         tag_headers: Optional[Dict[str, str]] = None,
         auth_headers: Optional[Dict[str, str]] = None,
+        on_held: Optional[Callable[[CapturedRequest], None]] = None,
     ) -> None:
         self.config = config
         self.tag_headers: Dict[str, str] = dict(tag_headers or {})
         # Session headers supplied by the user (JWT / API key) for skip-login roles; in-scope requests only
         self.auth_headers: Dict[str, str] = dict(auth_headers or {})
         self.unauthorized_count: int = 0
+        # Called for every write request held back by the safety brake (serve mode: approval queue)
+        self.on_held = on_held
         self.crawl_round: int = 1
         self.phase: str = "algorithm"
         # id(Request) -> (applied tags, session fingerprint), filled by the route guard
@@ -210,6 +213,7 @@ class NetworkCaptureManager:
         ):
             rec = self._build_captured_record(req, aborted=True, virtual_200=True, status_code=200)
             self._commit_record(rec)
+            self._notify_held(rec)
             await route.fulfill(
                 status=200,
                 content_type="application/json",
@@ -224,6 +228,7 @@ class NetworkCaptureManager:
                 rec = self._build_captured_record(req, aborted=True, virtual_200=True, status_code=200)
                 self._commit_record(rec)
                 self._pending_by_req_obj[id(req)] = rec
+                self._notify_held(rec)
                 self.logger.log(
                     "write_captured_virtual_200",
                     role=self.role_label,
@@ -249,6 +254,7 @@ class NetworkCaptureManager:
             if self.config.write_mode == WriteMode.READ_ONLY:
                 rec = self._build_captured_record(req, aborted=True, virtual_200=False, status_code=None)
                 self._commit_record(rec)
+                self._notify_held(rec)
                 await route.abort("blockedbyclient")
                 return
 
@@ -256,6 +262,13 @@ class NetworkCaptureManager:
             await route.continue_(headers=apply_tag_headers(sent_headers, self.tag_headers))
         else:
             await route.continue_()
+
+    def _notify_held(self, rec: CapturedRequest) -> None:
+        if self.on_held is not None:
+            try:
+                self.on_held(rec)
+            except Exception as exc:  # never break the browser flow because of a queue error
+                self.logger.log("held_queue_error", level="warning", error=str(exc))
 
     def _stamp_record(self, rec: CapturedRequest, tags: Dict[str, str], fingerprint: str) -> None:
         rec.applied_tags = dict(tags)

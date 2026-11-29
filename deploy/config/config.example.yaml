@@ -1,0 +1,32 @@
+# Cấu hình crawl cho MythCrawl trong stack. Mật khẩu/token để dạng ${TÊN} và khai trong deploy/.env.
+# Có thể tạo nhanh bằng `mythcrawl init` trên máy rồi chép vào đây.
+target_url: https://app.example.com
+scope_hosts:
+  - api.example.com
+write_mode: capture_only        # request ghi bị giữ lại → agent xin duyệt (send_held_request)
+tagging:
+  static_headers:
+    X-Pentest-Team: red
+roles:
+  - label: admin
+    privilege_rank: 0
+    login:
+      login_url: https://app.example.com/login
+      username: admin@example.com
+      password: ${MC_PASS_ADMIN}
+  - label: user
+    privilege_rank: 1
+    login:
+      login_url: https://app.example.com/login
+      username: user@example.com
+      password: ${MC_PASS_USER}
+  # SSO / MFA: dán token thay cho đăng nhập
+  # - label: staff
+  #   privilege_rank: 2
+  #   account_ref: staff@example.com
+  #   extra_headers: {Authorization: "Bearer ${MC_TOKEN_STAFF}"}
+  #   session_check_url: /api/me
+budget:
+  max_time_seconds: 600
+  max_states: 150
+  max_actions: 500

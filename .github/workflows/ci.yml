@@ -23,7 +23,7 @@ jobs:
       - name: Install mythcrawl CLI & dev dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e ".[dev]"
+          pip install -e ".[dev,serve]"
 
       - name: Install Playwright Chromium
         run: playwright install --with-deps chromium

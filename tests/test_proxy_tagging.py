@@ -26,10 +26,22 @@ def start_recording_proxy() -> Tuple[ThreadingHTTPServer, List[Tuple[str, str, s
     direct = build_opener(ProxyHandler({}))
 
     class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        tunnel = ""
+
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
+        def do_CONNECT(self) -> None:
+            # Like Burp: accept the tunnel, then read the (plain-HTTP) requests inside it on the same connection
+            self.tunnel = self.path
+            self.send_response(200, "Connection Established")
+            self.end_headers()
+            self.close_connection = False
+
         def _forward(self) -> None:
+            if not self.path.startswith("http") and self.tunnel:
+                self.path = f"http://{self.tunnel}{self.path}"
             history.append((self.command, self.path, self.headers.get("X-Role-Tag", "")))
             length = int(self.headers.get("Content-Length", "0") or "0")
             body = self.rfile.read(length) if length else None

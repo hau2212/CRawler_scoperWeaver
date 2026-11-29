@@ -33,3 +33,4 @@ secrets/
 Thumbs.db
 .vscode/
 .idea/
+ccr-ca.crt

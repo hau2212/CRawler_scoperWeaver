@@ -56,6 +56,46 @@ Sau khi cài lại, các gói đã inject có thể mất: chạy lại `pipx in
 
 **Thử ngay:** `mythcrawl demo` chạy trọn quy trình trên app lab có sẵn, không cần target thật.
 
+## Bộ Docker: ScopeWeaver làm não
+Cách chạy chính: **ScopeWeaver (agent + LLM) ra quyết định**, **MythCrawl làm tay chân** qua MCP. Traffic đi qua
+**cổng riêng của từng role** (gắn tag + phiên) → **Burp** (Logger++ → Elastic) → target.
+
+```
+ScopeWeaver :8787 ──MCP──► mythcrawl:8765 (trình duyệt từng role, crawl, hàng chờ request ghi)
+     │                         └─ cổng role 8081, 8082… (mitmproxy: ghi đè tag + phiên, chặn ngoài scope)
+     └──MCP──► burp-bridge:9877 ──► Burp MCP trên máy host (đọc lịch sử, tạo tab Repeater)
+mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Elastic ──► target
+```
+
+**Cài trên máy mới** (chỉ cần Docker + Burp đang chạy):
+1. Lấy thư mục `deploy/` của repo (clone repo hoặc tải 4 file: `docker-compose.yml`, `.env.example`,
+   `config/config.example.yaml`).
+2. `cp .env.example .env` → điền `POSTGRES_PASSWORD`, `SCOPEWEAVER_ADMIN_PASSWORD`, `MYTHCRAWL_MCP_TOKEN`, và **2 link
+   Burp**: `BURP_PROXY` (proxy listener) + `BURP_MCP_URL` (Burp MCP). Điền mật khẩu tài khoản `MC_PASS_...`.
+3. `cp config/config.example.yaml config/config.yaml` → điền target, role, tài khoản (mật khẩu dạng `${MC_PASS_ADMIN}`).
+4. `docker compose up -d` → service `bootstrap` tự: tạo admin ScopeWeaver, khai MCP `mythcrawl` + `burp`, tạo rule
+   **duyệt request ghi** + rule **chặn Burp MCP gửi request**, trỏ proxy MITM của ScopeWeaver sang Burp, nạp skill
+   `crawl-api-roles`. Xem kết quả: `docker compose logs bootstrap`.
+5. Mở `http://localhost:8787` → **LLM**: thêm GLM (hoặc model khác) và bật.
+6. Tạo task / chat: *"Dùng skill crawl-api-roles, crawl toàn bộ API của <target> cho mọi role"*.
+7. Khi agent muốn gửi thật một request ghi, ScopeWeaver hiện thẻ **chờ duyệt** → bạn duyệt / từ chối.
+8. Kết quả: Excel trong `deploy/output/run-*/`, Burp HTTP history, Elastic (qua Logger++).
+
+**Kiểm tra kết nối:** `docker compose exec mythcrawl mythcrawl doctor` (Burp proxy, Burp MCP, ScopeWeaver, MCP).
+
+**Cài đặt Burp (một lần):** Proxy listener nhận kết nối từ Docker (`host.docker.internal`; nếu không được thì bind
+mọi interface + chặn bằng firewall) · Intercept tắt · Burp MCP: Enabled, bật *Always allow HTTP history access* ·
+Logger++: log từ Proxy, export Elastic (lọc theo header `X-Role-Tag` nếu muốn).
+
+**Dùng ScopeWeaver đang chạy sẵn** (không chạy cái trong stack): đặt `SCOPEWEAVER_URL=http://host.docker.internal:8787`
+trong `.env` rồi `docker compose up -d mythcrawl burp-bridge bootstrap`.
+
+**Thử ngay không cần target thật:** `docker compose --profile lab up -d` rồi để target trong config là `http://lab:3000`
+(tài khoản admin@lab.local / admin123, customer@lab.local / user123).
+
+**Cổng role cho tester:** `curl -x http://127.0.0.1:8081 https://target/api/...` → request đi ra với đúng tag + phiên
+của role 1 (8082 = role 2...), qua Burp.
+
 ## Quy trình làm việc khuyên dùng
 1. Tạo một thư mục làm việc cho mỗi dự án, ví dụ `mkdir pa-acme && cd pa-acme`. Mọi đường dẫn (`config.yaml`,
    `output/`) đều tính từ thư mục bạn đang đứng.
@@ -295,6 +335,11 @@ File `output/mythcrawl_report.xlsx` gồm 8 sheet:
 | Lệnh | Việc |
 |---|---|
 | `mythcrawl` | Menu interactive |
+| `mythcrawl serve -c file` | MCP server cho agent (ScopeWeaver) + cổng proxy theo role |
+| `mythcrawl doctor` | Kiểm tra từng chặng: config, trình duyệt, Burp proxy, Burp MCP, ScopeWeaver |
+| `mythcrawl sw-bootstrap` | Cài đặt ScopeWeaver: MCP, rule duyệt, skill, proxy (stack tự chạy) |
+| `mythcrawl burp-bridge` | Cầu nối Burp MCP cho container (stack tự chạy) |
+| `mythcrawl lab-serve` | App lab 2 role để thử |
 | `mythcrawl setup [--check] [--with-deps]` | Cài / kiểm tra trình duyệt |
 | `mythcrawl demo [--weaver mock/off/URL] [--burp URL] [--headed]` | Demo trên app lab có sẵn |
 | `mythcrawl init [-o file] [--from file]` | Cấu hình từng bước, lưu YAML, chạy luôn |

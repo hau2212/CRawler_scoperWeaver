@@ -18,16 +18,19 @@ touches:          # file/module dự kiến sửa (để tránh hai người cù
 | T-03 | Đưa request bị Virtual 200 vào Burp (HAR / Burp MCP) | 2 | todo |
 | T-04 | Phân tích tĩnh nâng cao: source map, jsluice, baseURL ghép chuỗi | 3 | todo |
 | T-05 | Lấy scope từ ScopeWeaver | 3 | todo |
-| T-06 | Bọc MythCrawl thành skill ARTEX + Burp MCP | 4 | blocked (chờ mentor) |
+| T-06 | Bọc MythCrawl thành skill ARTEX + Burp MCP | 4 | done (qua T-17: ScopeWeaver = ARTEX) |
 | T-07 | Benchmark trên crAPI / VAmPI (có danh sách API thật) | 4 | todo |
 | T-08 | Chế độ `staging_active`: cho ghi thật trên staging | 2 | blocked (chờ mentor) |
-| T-09 | Proxy riêng cho từng tài khoản cho công cụ ngoài trình duyệt + tag WebSocket | 1 | todo |
+| T-09 | Proxy riêng cho từng tài khoản cho công cụ ngoài trình duyệt + tag WebSocket | 1 | phần cổng: done (T-17); WebSocket: todo |
 | T-10 | Mặc định không gửi DOM ra LLM ngoài; hỗ trợ LLM tự host | — | todo |
 | T-11 | Tag audit đọc lại từ lịch sử Burp (qua Burp MCP / file export) | 4 | todo |
 | T-12 | Vòng độ phủ v2: dùng id thật đã thu (LiveIdPool) để gọi thử API có `{id}` | 3 | todo |
 | T-13 | Wizard `mythcrawl init` + pipeline 2 pha (thuật toán → Weaver) + weaver-mock | — | done |
 | T-15 | Role bỏ qua đăng nhập (header/cookie/localStorage, đăng nhập thủ công), menu interactive, hướng dẫn | — | done |
-| T-16 | Proxy gắn tag tự mở cổng riêng cho từng role (cho Burp Repeater / curl / script) | 1 | todo |
+| T-16 | Proxy gắn tag tự mở cổng riêng cho từng role (cho Burp Repeater / curl / script) | 1 | done (T-17) |
+| T-17 | `mythcrawl serve` (MCP) + cổng mitmproxy theo role + hàng chờ duyệt + Burp MCP bridge + bộ Docker | — | done |
+| T-18 | Chạy thật với LLM (GLM) trên ScopeWeaver + Burp/Logger++ thật; tinh chỉnh skill theo kết quả | 4 | todo |
+| T-19 | Thu nhỏ image mythcrawl (chỉ Chromium thay vì cả 3 trình duyệt) | — | todo |
 | T-14 | Weaver pha 2 v2: AI gợi ý đường đi tới API còn thiếu trong Coverage (endpoint gateway mới) | 4 | todo |
 
 Thứ tự gợi ý khi nhiều người làm song song (không đụng file của nhau):

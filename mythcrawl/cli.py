@@ -11,16 +11,15 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
-from mythcrawl.analysis.coverage import build_role_coverage
 from mythcrawl.analysis.tag_audit import audit_tags
-from mythcrawl.analysis.normalizer import merge_role_requests
 from mythcrawl.analysis.reconciler import reconcile_multi_role_runs, save_reconciliation_artifacts
 from mythcrawl.browser.driver import BrowserDriver
 from mythcrawl.config import BudgetConfig, CrawlerConfig, RoleConfig, WriteMode, load_config
 from mythcrawl.engine.state_manager import build_human_action_name
+from mythcrawl.engine.finalize import finalize_role_run
 from mythcrawl.engine.traversal import TraversalEngine
 from mythcrawl.logging_utils import JsonlLogger
-from mythcrawl.models import CapturedRequest, ElementInfo, ReconciliationReport, RoleRun, UncoveredItem
+from mythcrawl.models import CapturedRequest, ElementInfo, ReconciliationReport, RoleRun
 from mythcrawl.network.capture import NetworkCaptureManager
 from mythcrawl.network.static_js import StaticJsScanner
 from mythcrawl.output.excel_builder import build_excel_report
@@ -189,35 +188,10 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
                         raw_requests_count=len(capture.records),
                         live_ids=capture.get_live_ids(),
                     )
-                merged_eps = merge_role_requests(capture.records, role_label=role.label)
-
-                if static_scanner and config.enable_static_js_scan:
-                    live_keys = {e.endpoint_key for e in merged_eps}
-                    ghosts = static_scanner.build_ghost_records(live_keys, role_label=role.label)
-                    run_rec.ghost_endpoints_count = len(ghosts)
-                    merged_eps.extend(ghosts)
-                else:
-                    ghosts = []
-
-                run_rec.coverage = build_role_coverage(
-                    role_label=role.label,
-                    live_endpoints=merged_eps,
-                    ghost_endpoints=ghosts,
-                    scanner=static_scanner,
-                    rounds=engine.coverage_rounds,
-                    visited_url_norms=engine.visited_url_norms(),
-                    stop_reason=engine.coverage_stop_reason or run_rec.stop_reason,
-                    probe_enabled=config.coverage.probe_ghost_get,
-                    probed_keys=engine._probed_keys,
-                    weaver_summary=engine.weaver_summary,
-                    weaver_flagged=[
-                        UncoveredItem(endpoint_key=f"{st.url_norm} :: {label}", source="phase1", reason=reason)
-                        for (st, label, reason) in engine.ai_targets.values()
-                    ],
-                )
+                run_rec = finalize_role_run(config, role, capture, static_scanner, run_rec, engine)
+                merged_eps = run_rec.endpoints
                 weaver.paused = config.weaver.phase == "after"
 
-                run_rec.endpoints = merged_eps
                 role_runs.append(run_rec)
                 all_raw_requests.extend(capture.records)
 
@@ -509,6 +483,130 @@ def guide_cmd(
         console.print(f"[green]✓ Đã ghi {export}[/green]")
         return
     print_guide(section)
+
+
+@app.command("serve")
+def serve_cmd(
+    config: Path = typer.Option(Path("config.yaml"), "--config", "-c", envvar="MYTHCRAWL_CONFIG",
+                                help="Config (target, roles, tags) — credentials stay here, never in the agent"),
+    host: str = typer.Option("127.0.0.1", "--host", envvar="MYTHCRAWL_HOST"),
+    port: int = typer.Option(8765, "--port", envvar="MYTHCRAWL_PORT"),
+    workdir: Path = typer.Option(Path("./output/serve"), "--workdir", envvar="MYTHCRAWL_WORKDIR"),
+    egress_bind: str = typer.Option("127.0.0.1", "--egress-bind", envvar="MYTHCRAWL_EGRESS_BIND",
+                                    help="Địa chỉ mở các cổng role (0.0.0.0 trong Docker)"),
+    port_base: int = typer.Option(8081, "--port-base", envvar="MYTHCRAWL_PORT_BASE", help="Cổng của role đầu tiên"),
+    upstream: Optional[str] = typer.Option(None, "--upstream", envvar="MYTHCRAWL_UPSTREAM",
+                                           help="Proxy phía sau các cổng role, thường là Burp: http://host:8080"),
+    no_egress: bool = typer.Option(False, "--no-egress", help="Không mở cổng mitmproxy (chỉ gắn tag trong trình duyệt)"),
+) -> None:
+    """Chạy MythCrawl làm 'tay chân' cho agent (ScopeWeaver): MCP server tại http://HOST:PORT/mcp + cổng proxy theo role.
+
+    Token MCP lấy từ biến môi trường MYTHCRAWL_MCP_TOKEN (agent gửi `Authorization: Bearer <token>`).
+    """
+    import os
+
+    from mythcrawl.serve.mcp_server import run_server
+
+    token = os.environ.get("MYTHCRAWL_MCP_TOKEN", "")
+    if not token:
+        console.print("[yellow]! Chưa đặt MYTHCRAWL_MCP_TOKEN — MCP server không yêu cầu xác thực.[/yellow]")
+    if not config.exists():
+        console.print(f"[red]Không thấy file config {config}[/red] (tạo bằng `mythcrawl init`)")
+        raise typer.Exit(code=2)
+    egress = not no_egress
+    if egress:
+        try:
+            import mitmproxy  # noqa: F401
+        except ImportError:
+            console.print("[yellow]! Chưa cài mitmproxy — chạy không có cổng role (pipx inject mythcrawl mitmproxy).[/yellow]")
+            egress = False
+    console.print(f"[bold magenta]MythCrawl serve[/bold magenta] MCP: http://{host}:{port}/mcp · health: /health")
+    if egress:
+        console.print(f"Cổng role từ {port_base} trên {egress_bind} → upstream {upstream or '(đi thẳng)'}")
+    run_server(config, host, port, token, workdir, egress_bind, upstream, port_base, egress_enabled=egress)
+
+
+@app.command("burp-bridge")
+def burp_bridge_cmd(
+    target: str = typer.Option("http://host.docker.internal:9876", "--target", envvar="BURP_MCP_URL",
+                               help="Địa chỉ Burp MCP trên máy host"),
+    host: str = typer.Option("0.0.0.0", "--host", envvar="BURP_BRIDGE_HOST"),
+    port: int = typer.Option(9877, "--port", envvar="BURP_BRIDGE_PORT"),
+) -> None:
+    """Cầu nối cho Burp MCP: đổi Host thành 127.0.0.1 để Burp MCP nhận kết nối từ Docker."""
+    from mythcrawl.serve.burp_bridge import run_bridge
+
+    console.print(f"[bold]Burp MCP bridge[/bold] http://{host}:{port} → {target}")
+    run_bridge(host, port, target)
+
+
+@app.command("doctor")
+def doctor_cmd() -> None:
+    """Kiểm tra từng chặng: config, trình duyệt, mitmproxy, Burp proxy, Burp MCP, ScopeWeaver, MythCrawl MCP."""
+    from mythcrawl.serve.doctor import run_doctor
+
+    checks = run_doctor()
+    tbl = Table(title="MythCrawl doctor")
+    for col in ("", "Chặng", "Kết quả", "Gợi ý"):
+        tbl.add_column(col)
+    for c in checks:
+        tbl.add_row("[green]✓[/green]" if c.ok else "[red]✗[/red]", c.name, c.detail, c.hint)
+    console.print(tbl)
+    if not all(c.ok for c in checks):
+        raise typer.Exit(code=1)
+
+
+@app.command("sw-bootstrap")
+def sw_bootstrap_cmd(
+    scopeweaver_url: str = typer.Option("http://scopeweaver:8787", "--scopeweaver-url", envvar="SCOPEWEAVER_URL"),
+    mcp_url: str = typer.Option("http://mythcrawl:8765/mcp", "--mcp-url", envvar="MYTHCRAWL_MCP_URL_FOR_SW",
+                                help="Địa chỉ MCP của MythCrawl nhìn từ ScopeWeaver"),
+    burp_mcp_url: Optional[str] = typer.Option(None, "--burp-mcp-url", envvar="BURP_MCP_URL_FOR_SW",
+                                               help="Burp MCP nhìn từ ScopeWeaver (qua cầu nối), vd http://burp-bridge:9877/mcp"),
+    global_proxy: Optional[str] = typer.Option(None, "--global-proxy", envvar="SW_GLOBAL_PROXY",
+                                               help="Upstream cho proxy MITM 8788 của ScopeWeaver (thường là Burp)"),
+    wait: int = typer.Option(240, "--wait", help="Số giây chờ ScopeWeaver khởi động"),
+) -> None:
+    """Cài đặt ScopeWeaver cho bộ bundle: khai MCP mythcrawl + burp, rule duyệt request ghi, chặn Burp send, proxy."""
+    import os
+
+    from mythcrawl.serve.sw_bootstrap import bootstrap
+
+    password = os.environ.get("SCOPEWEAVER_ADMIN_PASSWORD", "")
+    if len(password) < 8:
+        console.print("[red]Đặt SCOPEWEAVER_ADMIN_PASSWORD (≥ 8 ký tự) trong .env[/red]")
+        raise typer.Exit(code=2)
+    try:
+        res = bootstrap(scopeweaver_url, password, mcp_url, os.environ.get("MYTHCRAWL_MCP_TOKEN", ""),
+                        burp_mcp_url or None, global_proxy, wait)
+    except Exception as exc:
+        console.print(f"[red]✗ Bootstrap lỗi:[/red] {exc}")
+        raise typer.Exit(code=1)
+    for step in res.steps:
+        console.print(f"[green]✓[/green] {step}")
+    for w in res.warnings:
+        console.print(f"[yellow]![/yellow] {w}")
+    if not res.ok:
+        raise typer.Exit(code=1)
+
+
+@app.command("lab-serve")
+def lab_serve_cmd(
+    host: str = typer.Option("127.0.0.1", "--host", envvar="LAB_HOST"),
+    port: int = typer.Option(3000, "--port", envvar="LAB_PORT"),
+) -> None:
+    """Chạy app lab (2 role: admin@lab.local/admin123, customer@lab.local/user123) để demo/test cả stack."""
+    import time
+
+    from mythcrawl.lab.server import start_lab_server
+
+    server, _state, url = start_lab_server(host, port)
+    console.print(f"[bold]App lab[/bold] tại {url}  (Ctrl+C để dừng)")
+    try:
+        while True:
+            time.sleep(3600)
+    except KeyboardInterrupt:
+        server.shutdown()
 
 
 @app.command("demo")

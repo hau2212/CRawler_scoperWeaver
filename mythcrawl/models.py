@@ -30,6 +30,7 @@ class TriggerType(str, Enum):
     GHOST_IN_JS = "ghost_in_js"
     GHOST_PROBE = "ghost_probe"
     ROUTE_SEED = "route_seed"
+    AGENT_REQUEST = "agent_request"
     OPENAPI_SEED = "openapi_seed"
 
 

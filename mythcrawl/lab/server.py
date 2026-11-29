@@ -372,7 +372,8 @@ class LabState:
         self.seen_api_requests: list[tuple[str, str, str, str, str]] = []
 
 
-def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
+def start_lab_server(host: str = "127.0.0.1", port: int = 0,
+                     public_host: str = "") -> Tuple[ThreadingHTTPServer, LabState, str]:
     state = LabState()
 
     class Handler(BaseHTTPRequestHandler):
@@ -571,8 +572,9 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
                 return
             self._send_json(404, {"error": "not_found"})
 
-    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server = ThreadingHTTPServer((host, port), Handler)
     port = server.server_address[1]
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
-    return server, state, f"http://127.0.0.1:{port}"
+    shown = public_host or ("127.0.0.1" if host in ("0.0.0.0", "") else host)
+    return server, state, f"http://{shown}:{port}"

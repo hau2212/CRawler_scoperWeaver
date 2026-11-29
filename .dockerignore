@@ -1,0 +1,12 @@
+.git
+.venv
+venv
+**/__pycache__
+**/*.pyc
+output
+scan_output
+deploy/output
+deploy/config/config.yaml
+deploy/.env
+tests
+docs
