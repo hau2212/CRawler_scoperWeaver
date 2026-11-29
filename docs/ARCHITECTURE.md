@@ -24,7 +24,7 @@ mythcrawl serve ── CrawlSession ──► trình duyệt mỗi role ──�
 
 | Module | Trách nhiệm |
 |---|---|
-| `mythcrawl/serve/mcp_server.py` | 15 tool MCP, xác thực Bearer, `/health` |
+| `mythcrawl/serve/mcp_server.py` | 16 tool MCP, xác thực Bearer, `/health` |
 | `mythcrawl/serve/session.py` | `CrawlSession`: trình duyệt + đăng nhập từng role, sweep, snapshot/click/fill, http_request, hàng chờ, report |
 | `mythcrawl/serve/egress.py`, `mitm_addon.py`, `egress_runner.py` | Cổng theo role (mitmproxy): ghi đè tag/phiên, chặn scope, nhật ký |
 | `mythcrawl/serve/burp_bridge.py` | Cầu nối Burp MCP cho container |

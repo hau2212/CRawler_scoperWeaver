@@ -25,6 +25,7 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
 | `mcp__mythcrawl__list_held_requests / send_held_request / reject_held_request` | Write requests. `send_held_request` is approved by a human before it runs. |
 | `mcp__mythcrawl__list_endpoints(role?, contains?)` | Catalog so far. |
 | `mcp__mythcrawl__get_report()` | Final Excel + summary (coverage, tag audit). |
+| `mcp__mythcrawl__test_login(roles?)` | Only when the user asks to test logins, or a role failed: fresh login per role with the exact failure reason and a screenshot link. Report it verbatim; do not guess credentials or selectors. |
 | `mcp__burp__get_proxy_http_history_regex` (if Burp MCP is connected) | Cross-check what Burp actually recorded. Read-only. |
 
 ## Hard rules

@@ -111,6 +111,8 @@ async def test_serve_over_mcp_agent_loop(tmp_path: Path) -> None:
                 assert by_role["admin"]["authenticated"], started
                 assert by_role["customer"]["authenticated"], started          # cookie session, no login form
                 assert by_role["customer"]["egress_port"] == port_base + 1
+                tl = await _call(s, "test_login")                # fresh login through the MCP tool
+                assert all(r["authenticated"] for r in tl["roles"]), tl
                 again = await _call(s, "start_session")          # a second worker must not tear it down
                 assert again["already_active"] is True and len(again["roles"]) == 2
 

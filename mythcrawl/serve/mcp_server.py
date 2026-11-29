@@ -52,6 +52,19 @@ def build_mcp(session: CrawlSession) -> MCPServer:
                             extra_scope_hosts: Optional[List[str]] = None, restart: bool = False) -> Dict[str, Any]:
         return await session.start(target_url, roles, extra_scope_hosts, restart)
 
+    @mcp.tool(description="Test the configured logins NOW with a fresh login for every role (saved sessions are not "
+                          "reused), through the real path role browser → role port → Burp → target. Returns per role: "
+                          "authenticated, a precise failure reason (which field/selector, on-page error text, login "
+                          "requests with status codes) and a screenshot link for the MythCrawl console. Restarts the "
+                          "session — do not call it while other workers are crawling. Report the result verbatim.")
+    @_guard
+    async def test_login(roles: Optional[List[str]] = None) -> Dict[str, Any]:
+        res = await session.start(None, roles, None, restart=True, fresh_login=True)
+        for r in res.get("roles", []):
+            if r.get("screenshot"):
+                r["screenshot_url"] = f"http://localhost:8765/ui/api/shot/{r['screenshot']}"
+        return res
+
     @mcp.tool(description="Session overview: target, roles, authentication, request counts, pending held writes.")
     @_guard
     async def session_status() -> Dict[str, Any]:
