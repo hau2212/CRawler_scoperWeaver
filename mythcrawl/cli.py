@@ -103,16 +103,9 @@ def _run_menu() -> None:
             console.print(f"  {'[green]✓' if ok else '[red]✗'} {lbl}[/]: {msg}")
 
     def demo() -> None:
-        import sys
-
-        from mythcrawl.lab import demo as lab_demo
-
         mode = Prompt.ask("Weaver cho demo", choices=["mock", "off"], default="mock")
-        argv, sys.argv = sys.argv, ["mythcrawl-demo", "--weaver", mode]
-        try:
-            lab_demo.main()
-        finally:
-            sys.argv = argv
+        demo_cmd(weaver=mode, weaver_key="", burp=Prompt.ask("Proxy Burp (Enter = không)", default="") or None,
+                 headed=Confirm.ask("Hiện trình duyệt?", default=False), out=Path("./output/demo"))
 
     def mock() -> None:
         weaver_mock_cmd(port=int(Prompt.ask("Cổng", default="8088")), host="127.0.0.1")
@@ -516,6 +509,108 @@ def guide_cmd(
         console.print(f"[green]✓ Đã ghi {export}[/green]")
         return
     print_guide(section)
+
+
+@app.command("demo")
+def demo_cmd(
+    weaver: str = typer.Option("mock", "--weaver", help="mock (mặc định) | off | URL Weaver gateway thật"),
+    weaver_key: str = typer.Option("", "--weaver-key", help="API key khi dùng gateway thật"),
+    burp: Optional[str] = typer.Option(None, "--burp", help="Đẩy traffic demo qua Burp, vd http://127.0.0.1:8080"),
+    headed: bool = typer.Option(False, "--headed", help="Hiện trình duyệt để xem tool thao tác"),
+    out: Path = typer.Option(Path("./output/demo"), "--out"),
+) -> None:
+    """Demo trọn quy trình trên app lab có sẵn (2 role, form khó cho Weaver, route ẩn) — không cần target thật."""
+    import sys
+
+    from mythcrawl.lab import demo as lab_demo
+
+    argv = ["mythcrawl-demo", "--weaver", weaver, "--out", str(out)]
+    if weaver_key:
+        argv += ["--weaver-key", weaver_key]
+    if burp:
+        argv += ["--burp", burp]
+    if headed:
+        argv.append("--headed")
+    saved, sys.argv = sys.argv, argv
+    try:
+        lab_demo.main()
+    finally:
+        sys.argv = saved
+
+
+@app.command("setup")
+def setup_cmd(
+    check_only: bool = typer.Option(False, "--check", help="Chỉ kiểm tra, không tải trình duyệt"),
+    with_deps: bool = typer.Option(False, "--with-deps", help="Linux: cài thêm thư viện hệ thống (cần sudo)"),
+) -> None:
+    """Cài Chromium cho Playwright ngay trong môi trường của mythcrawl (dùng được khi cài bằng pipx) và kiểm tra."""
+    import subprocess
+    import sys
+
+    if not check_only:
+        cmd = [sys.executable, "-m", "playwright", "install", "chromium"] + (["--with-deps"] if with_deps else [])
+        console.print(f"[bold]Đang cài trình duyệt:[/bold] {' '.join(cmd[2:])}")
+        if subprocess.run(cmd).returncode != 0:
+            console.print("[red]Cài trình duyệt thất bại.[/red] Trên Linux thử: [cyan]mythcrawl setup --with-deps[/cyan]")
+            raise typer.Exit(code=1)
+
+    async def _probe() -> str:
+        cfg = CrawlerConfig(target_url="http://127.0.0.1", roles=[RoleConfig(label="probe", privilege_rank=0)],
+                            output_dir=str(Path.home() / ".mythcrawl"))
+        driver = BrowserDriver(cfg, JsonlLogger(Path.home() / ".mythcrawl" / "setup_check.jsonl"))
+        await driver.start()
+        version = driver._browser.version if driver._browser else "?"
+        await driver.close()
+        return version
+
+    try:
+        version = asyncio.run(_probe())
+        console.print(f"[green]✓ Mở được trình duyệt[/green] (Chromium {version}). Sẵn sàng: chạy [cyan]mythcrawl[/cyan]")
+    except Exception as exc:
+        console.print(f"[red]✗ Chưa mở được trình duyệt:[/red] {str(exc).splitlines()[0][:200]}")
+        console.print("Chạy [cyan]mythcrawl setup[/cyan] (bỏ --check) để tải Chromium.")
+        raise typer.Exit(code=1)
+
+
+@app.command("weaver-serve")
+def weaver_serve_cmd(
+    port: int = typer.Option(8088, "--port", "-p"),
+    host: str = typer.Option("127.0.0.1", "--host", help="0.0.0.0 để cả team dùng chung"),
+    api_keys: str = typer.Option(..., "--api-keys", help="Key cho phép tool gọi gateway, nhiều key cách nhau dấu phẩy"),
+    llm_base_url: str = typer.Option("https://api.openai.com/v1", "--llm-base-url",
+                                     help="API kiểu OpenAI: OpenAI, GLM, Ollama (http://127.0.0.1:11434/v1), vLLM..."),
+    llm_model: str = typer.Option("gpt-4o-mini", "--llm-model"),
+    data_dir: Path = typer.Option(Path.home() / ".mythcrawl" / "gateway", "--data-dir"),
+) -> None:
+    """Chạy Weaver gateway THẬT (gọi LLM). LLM key đọc từ biến môi trường LLM_API_KEY (hoặc hỏi ẩn khi chạy).
+
+    Cần gói gateway:  pipx inject mythcrawl fastapi uvicorn
+    """
+    import os
+
+    try:
+        import fastapi  # noqa: F401
+        import uvicorn
+    except ImportError:
+        console.print("[red]Thiếu fastapi/uvicorn.[/red] Cài: [cyan]pipx inject mythcrawl fastapi uvicorn[/cyan]")
+        raise typer.Exit(code=1)
+    llm_key = os.environ.get("LLM_API_KEY", "")
+    if not llm_key and "127.0.0.1:11434" not in llm_base_url and "localhost:11434" not in llm_base_url:
+        llm_key = typer.prompt("LLM_API_KEY (nhập ẩn)", hide_input=True, default="", show_default=False)
+    data_dir.mkdir(parents=True, exist_ok=True)
+    os.environ.update({
+        "GATEWAY_API_KEYS": api_keys,
+        "LLM_BASE_URL": llm_base_url,
+        "LLM_MODEL": llm_model,
+        "LLM_API_KEY": llm_key or "local",
+        "GATEWAY_CACHE_FILE": str(data_dir / "shared_llm_cache.json"),
+    })
+    from weaver_gateway.app import app as gateway_app
+
+    console.print(f"[bold magenta]Weaver gateway[/bold magenta] tại http://{host}:{port} → LLM {llm_base_url} ({llm_model})")
+    console.print(f"Trong config: weaver.server_url = http://{host if host != '0.0.0.0' else '<IP máy này>'}:{port}, "
+                  "weaver.api_key = một trong các --api-keys")
+    uvicorn.run(gateway_app, host=host, port=port, log_level="warning")
 
 
 @app.command("weaver-mock")

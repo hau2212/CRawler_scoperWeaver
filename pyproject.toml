@@ -32,7 +32,7 @@ gateway = [
 mythcrawl = "mythcrawl.cli:app"
 
 [tool.setuptools.packages.find]
-include = ["mythcrawl*"]
+include = ["mythcrawl*", "weaver_gateway*"]
 
 [tool.setuptools.package-data]
 mythcrawl = ["sensor/*.js"]

@@ -49,9 +49,9 @@ Với LLM thật: chạy `weaver_gateway/app.py` (xem `docker-compose.example.ym
 ## Demo nhanh (app lab có sẵn, 2 role)
 ```bash
 pip install -e ".[dev]" && playwright install chromium
-python -m mythcrawl.lab.demo                                   # thuật toán + Weaver mock, tag audit, độ phủ, Excel
-python -m mythcrawl.lab.demo --weaver off                      # chỉ thuật toán
-python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 --probe-ghosts
+mythcrawl demo                                   # thuật toán + Weaver mock, tag audit, độ phủ, Excel
+mythcrawl demo --weaver off                      # chỉ thuật toán
+mythcrawl demo --burp http://127.0.0.1:8080 --headed
 ```
 
 ## Gắn tag & Burp
@@ -87,11 +87,14 @@ Sheet **Coverage**: % bản đồ đã phủ, thống kê từng vòng, mọi AP
 ### 2. Chỉnh sửa code & chạy trực tiếp trên trình duyệt (`GitHub Codespaces`)
 Bấm **Code → Codespaces → Create codespace on main**: môi trường Linux đã tự động cài sẵn Python 3.12, `mythcrawl` và Playwright Chromium qua `.devcontainer/devcontainer.json`.
 
-### 3. Cài nhanh trên bất kỳ máy chủ / laptop nào bằng 1 dòng lệnh
+### 3. Cài trên máy cá nhân (khuyên dùng pipx)
 ```bash
-pip install "git+https://github.com/hau2212/CRawler_scoperWeaver.git"
-playwright install chromium
+pipx install "git+https://github.com/hau2212/CRawler_scoperWeaver.git"
+mythcrawl setup                      # tải Chromium vào môi trường của tool (không cần lệnh playwright)
+pipx inject mythcrawl fastapi uvicorn   # tùy chọn: để chạy Weaver gateway thật bằng `mythcrawl weaver-serve`
+mythcrawl demo                       # chạy thử trên app lab có sẵn
 ```
+Chi tiết từng bước: [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md) hoặc `mythcrawl guide`.
 
 ---
 

@@ -3,109 +3,305 @@
 > Cùng nội dung với `mythcrawl guide`. Nguồn: `mythcrawl/guide.py`; sinh lại bằng `mythcrawl guide --export docs/HUONG_DAN.md`.
 
 ## Tổng quan
-**MythCrawl** tự crawl toàn bộ API của một web app theo từng role/tài khoản.
+**MythCrawl** tự crawl toàn bộ API của một web app theo từng role/tài khoản, phục vụ pre-assessment.
 
-- **Đầu vào:** URL ứng dụng, danh sách role, tài khoản hoặc token của từng role, và các tag cần gắn.
-- **Đầu ra:** file Excel `mythcrawl_report.xlsx` gồm danh sách API kèm request mẫu có tag, ma trận role,
-  độ phủ và báo cáo kiểm tra tag.
+- **Bạn cung cấp:** URL ứng dụng, danh sách role kèm cách đăng nhập của từng role (mật khẩu, token/cookie, hoặc tự
+  đăng nhập), các tag cần gắn, và tùy chọn Burp, Weaver (AI).
+- **Tool trả về:** `output/mythcrawl_report.xlsx` gồm danh sách API kèm request mẫu có tag, role nào gọi được API nào,
+  độ phủ, và báo cáo kiểm tra tag.
 
-Quy trình mỗi lần chạy, với **mỗi role**:
+Mỗi lần chạy, với **từng role** (theo thứ tự quyền cao → thấp):
 
-1. Mở một trình duyệt riêng, có cookie và phiên riêng, rồi đăng nhập theo cách đã chọn.
-2. **Pha 1 (thuật toán):** click menu, tab, nút; điền form; mở các route tìm thấy trong JS. Lặp lại tới khi
-   không còn API mới. Pha này **không** gọi AI.
-3. **Pha 2 (Weaver AI):** chỉ quay lại đúng những chỗ pha 1 không làm được, ví dụ form không qua validate
-   hoặc nút chưa rõ nghĩa.
-4. Mọi request trong scope đều được crawler gắn tag (`X-Role-Tag`, `X-Account-Tag` + header bạn khai), rồi đi
-   qua Burp nếu có cấu hình.
+1. Mở một trình duyệt riêng (cookie và phiên riêng, không lẫn giữa các role), rồi đăng nhập theo cách đã chọn.
+2. **Pha 1 (thuật toán, không AI):** bấm menu, tab, nút; điền form; phân trang; tìm kiếm; mở các route tìm thấy trong
+   code JS. Lặp lại nhiều vòng tới khi không còn API mới.
+3. **Pha 2 (Weaver AI):** chỉ quay lại những chỗ pha 1 không làm được, ví dụ form không qua validate hoặc nút chưa rõ nghĩa.
+4. Mọi request trong scope đều được crawler gắn tag (`X-Role-Tag`, `X-Account-Tag` + header bạn khai), rồi đi qua
+   Burp nếu có. AI không tham gia gắn tag.
 
-## Bắt đầu nhanh
+## Cài đặt bằng pipx
+**Yêu cầu:** Python 3.11 trở lên và pipx.
+- Linux/macOS: `python3 -m pip install --user pipx && python3 -m pipx ensurepath`
+- Windows: `py -m pip install --user pipx` rồi `py -m pipx ensurepath`
+
+Sau đó **mở terminal mới** để PATH có hiệu lực.
+
+**1. Cài tool**
 ```bash
-pip install "git+https://github.com/hau2212/CRawler_scoperWeaver.git"
-playwright install chromium
-mythcrawl            # menu interactive
-mythcrawl init       # hoặc vào thẳng phần cấu hình từng bước
+pipx install "git+https://github.com/hau2212/CRawler_scoperWeaver.git"
 ```
-Wizard hỏi 7 bước: **Mục tiêu → Role & tài khoản → Tag → Burp → An toàn & độ phủ → Weaver (AI) → Ngân sách**.
-Cuối wizard, tool lưu ra `config.yaml` và hỏi có chạy luôn không.
+Nếu code mới chưa merge vào `main`, cài từ nhánh: thêm `@<tên-nhánh>` vào cuối URL, ví dụ
+`pipx install "git+https://github.com/hau2212/CRawler_scoperWeaver.git@claude/zealous-feynman-pb9401"`.
 
-Từ lần sau, chạy lại bằng file:
+**2. Cài trình duyệt cho tool.** Với pipx, lệnh `playwright` không có trên PATH, nên dùng lệnh của tool:
 ```bash
-mythcrawl scan -c config.yaml
+mythcrawl setup            # tải Chromium vào đúng môi trường của mythcrawl, rồi thử mở
+mythcrawl setup --check    # chỉ kiểm tra
 ```
-Muốn sửa file thì sửa tay, hoặc mở lại bằng `mythcrawl init --from config.yaml`.
+- Linux thiếu thư viện hệ thống: `mythcrawl setup --with-deps` (cần sudo).
+- Nếu máy đã có Chrome hoặc Edge, tool tự dùng được khi không tải được Chromium.
+
+**3. (Tùy chọn) Gói để chạy Weaver gateway thật trên máy này**
+```bash
+pipx inject mythcrawl fastapi uvicorn
+```
+
+**Cập nhật, cài lại, gỡ**
+```bash
+pipx reinstall mythcrawl                         # lấy code mới nhất theo URL đã cài
+pipx install --force "git+https://github.com/hau2212/CRawler_scoperWeaver.git@<nhánh>"         # đổi sang nhánh khác
+pipx uninstall mythcrawl
+```
+Sau khi cài lại, các gói đã inject có thể mất: chạy lại `pipx inject mythcrawl fastapi uvicorn`.
+
+**Thử ngay:** `mythcrawl demo` chạy trọn quy trình trên app lab có sẵn, không cần target thật.
+
+## Quy trình làm việc khuyên dùng
+1. Tạo một thư mục làm việc cho mỗi dự án, ví dụ `mkdir pa-acme && cd pa-acme`. Mọi đường dẫn (`config.yaml`,
+   `output/`) đều tính từ thư mục bạn đang đứng.
+2. (Nếu dùng) Bật Burp; bật Weaver (`mythcrawl weaver-serve ...` hoặc `mythcrawl weaver-mock`).
+3. Gõ `mythcrawl` → chọn **1. Tạo cấu hình mới** → trả lời 7 bước (xem mục tiếp theo).
+4. Ở cuối, wizard cho thử đăng nhập từng role. Chỉ chạy crawl khi mọi role đều hiện ✓.
+5. Chạy crawl, rồi mở `output/mythcrawl_report.xlsx`. Kiểm tra sheet **Tag audit** = PASS, sau đó xem **Coverage**.
+6. Lần sau: `mythcrawl scan -c config.yaml`. Đổi tài khoản hay token thì dùng `mythcrawl init --from config.yaml`.
+
+## Wizard 7 bước (mythcrawl init)
+Nhấn **Enter** để giữ giá trị mặc định ghi trong ngoặc. Bấm Ctrl+C để thoát.
+
+**Bước 1 · Mục tiêu**
+- *URL ứng dụng:* ví dụ `https://app.acme.vn`. Host này tự động thuộc scope (kèm bản `www.`).
+- *Host khác thuộc scope:* các host API riêng, ví dụ `api.acme.vn, *.acme.vn`. Request tới host không thuộc scope bị
+  **chặn**, không bao giờ được gửi.
+
+**Bước 2 · Role & tài khoản.** Nhập theo thứ tự **quyền cao → thấp**, role đầu tiên là quyền cao nhất.
+- *Tên role:* `admin`, `staff`, `user`… Tên này chính là giá trị của tag `X-Role-Tag`.
+- *Cách xác thực:* `matkhau` / `token` / `thucong` / `khong` (chi tiết ở mục "Cách xác thực").
+- *Tag riêng cho role:* ví dụ `X-Ticket: PA-12`. Bỏ trống nếu không cần.
+
+**Bước 3 · Tag**
+- Tên header ghi role và tài khoản (mặc định `X-Role-Tag`, `X-Account-Tag`).
+- *Header cố định của quy trình:* ví dụ `X-Pentest-Team: red; X-Project: PA-2026`. Được gắn vào mọi request của mọi role.
+
+**Bước 4 · Burp:** khai `http://127.0.0.1:8080` hoặc bỏ trống. Wizard thử kết nối ngay.
+
+**Bước 5 · An toàn & độ phủ**
+- *Chế độ ghi dữ liệu:* mặc định `capture_only` (xem mục "An toàn").
+- *Số vòng crawl:* mặc định 4.
+- *Gọi thử GET chỉ thấy trong JS:* tăng độ phủ, nhưng nên hỏi trước khi dùng với target thật.
+
+**Bước 6 · Weaver (AI):** bật hoặc tắt, địa chỉ gateway, API key (xem mục "Weaver").
+
+**Bước 7 · Ngân sách** cho mỗi role:
+- `nhanh`: 3 phút, phù hợp chạy thử;
+- `vua`: 10 phút;
+- `ky`: 30 phút, cho app lớn.
+
+Bước này cũng hỏi thư mục kết quả.
+
+**Cuối wizard:** thử đăng nhập từng role → bảng tóm tắt → lưu `config.yaml` → hỏi chạy ngay.
+Mật khẩu và token mặc định **không ghi vào file**. File chỉ chứa `${MC_PASS_ADMIN}`, `${MC_TOKEN_...}`, và tool in
+ra các biến môi trường cần đặt (xem mục "File config").
 
 ## Cách xác thực của mỗi role
 | Cách | Khi nào dùng | Tool làm gì |
 |---|---|---|
-| `matkhau` | Form đăng nhập thường | Tự điền username và mật khẩu, tự đăng nhập lại khi mất phiên |
-| `token` | **SSO / MFA / captcha**, hoặc khi đã có JWT | Gắn header (vd `Authorization: Bearer eyJ...`), cookie phiên hoặc token localStorage, **bỏ qua bước đăng nhập** |
-| `thucong` | SSO/MFA và bạn không muốn tự lấy token | Mở trình duyệt để bạn tự đăng nhập, sau đó lưu phiên (cookie + localStorage) và dùng lại khi crawl |
+| `matkhau` | Form đăng nhập thường | Tự điền username/mật khẩu; tự đăng nhập lại khi mất phiên |
+| `token` | **SSO / MFA / captcha**, hoặc đã có JWT | Gắn header, cookie hoặc localStorage bạn dán vào; **bỏ qua bước đăng nhập** |
+| `thucong` | SSO/MFA, không muốn tự lấy token | Mở trình duyệt để bạn tự đăng nhập; lưu phiên lại và dùng khi crawl |
 | `khong` | Phần public | Crawl như khách |
 
-**Lấy token hoặc cookie:** đăng nhập ứng dụng trên trình duyệt, mở DevTools.
-- Tab **Network**: chọn một request API, copy header `Authorization` hoặc `Cookie`.
-- Tab **Application → Local Storage**: copy key chứa token.
+**`matkhau`:** cần username, mật khẩu và URL trang đăng nhập.
+- Selector form: chọn "No" để tool tự dò ô `email/username`, ô `password` và nút submit.
+- Nếu tool không tự dò được thì khai tay, ví dụ `#email`, `#password`, `button[type=submit]`.
+- *Selector chỉ có khi đã đăng nhập* (ví dụ `.user-menu`) giúp tool biết chắc là đã đăng nhập xong.
 
-Header và cookie **chỉ được gắn vào host trong scope**, không bao giờ bị gửi sang host khác.
+**`token`, cách lấy từ trình duyệt:**
+1. Đăng nhập ứng dụng bằng Chrome, rồi nhấn F12.
+2. Tab **Network**: bấm một request API, mục *Request Headers*, copy dòng `Authorization: Bearer eyJ...`.
+   Có thể copy cả `Cookie: ...` nếu app dùng cookie.
+3. App lưu token trong trình duyệt: tab **Application → Local Storage → <domain>**, copy key và value
+   (ví dụ `access_token=eyJ...`).
+4. Dán vào wizard. Nhiều mục cách nhau bằng dấu `;`. Ô nhập bị ẩn, đây là bình thường.
 
-**Kiểm tra phiên còn hạn:** khai mục "API kiểm tra phiên" (ví dụ `/api/me`). Nếu API này không trả 2xx, tool
-dừng role đó và báo token sai hoặc hết hạn, thay vì crawl như khách. Token hoặc phiên thủ công **không tự gia
-hạn được**: nếu giữa chừng gặp nhiều lỗi 401, báo cáo sẽ ghi cảnh báo.
-
-Đăng nhập thủ công riêng cho một role:
+**`thucong`:**
 ```bash
 mythcrawl login -c config.yaml --role admin
 ```
+- Trình duyệt mở ra. Bạn đăng nhập (SSO, MFA…) cho tới khi vào được trang chính, quay lại terminal và bấm **Enter**.
+- Phiên (cookie + localStorage) được lưu vào `output/sessions/admin_state.json` và tự dùng cho các lần crawl sau.
+- Phiên hết hạn thì chạy lại lệnh này.
+
+**API kiểm tra phiên** (khuyên khai cho `token` và `thucong`): ví dụ `/api/me`.
+- Trước khi crawl, tool gọi API này. Nếu không nhận được 2xx, tool **dừng role đó** và báo token sai hoặc hết hạn,
+  thay vì âm thầm crawl như khách.
+- Token và phiên thủ công **không tự gia hạn**: nếu giữa chừng gặp nhiều lỗi 401, báo cáo ghi cảnh báo.
+
+Header, cookie và token **chỉ được gắn vào host trong scope**. Chúng không bao giờ đi sang host khác và không đưa cho AI.
 
 ## Tag & Burp
-- Mọi request trong scope bị **ghi đè** (không thêm chồng) các header tag:
-  - `X-Role-Tag` = tên role;
-  - `X-Account-Tag` = tài khoản;
-  - cộng thêm "header cố định của quy trình" và "tag riêng của role" mà bạn khai trong wizard.
-- Burp: khai `http://127.0.0.1:8080` ở bước 4 (hoặc dùng cờ `--burp`). Muốn mỗi tài khoản đi qua một cổng
-  riêng thì bật **listener tương ứng trong Burp** (vd 8081, 8082), rồi khai cổng cho từng role. Tool **không tự mở
-  cổng**: nó gửi traffic tới cổng bạn khai.
-- Sheet **Tag audit** trong Excel đếm số request thiếu tag, sai tag và lẫn phiên giữa các role. Cả ba phải bằng 0 (PASS).
+**Tag:** mọi request trong scope bị **ghi đè** (không thêm chồng) các header:
+- `X-Role-Tag` = tên role;
+- `X-Account-Tag` = tài khoản;
+- cộng thêm header cố định của quy trình và tag riêng của role.
+
+Ngay cả khi trang web tự gửi một header cùng tên, giá trị cuối cùng vẫn là giá trị của tool.
+
+**Cài Burp để nhận traffic**
+1. Burp → *Proxy → Proxy settings*: có listener `127.0.0.1:8080`. Tắt *Intercept* để request không bị giữ lại.
+2. Khai `http://127.0.0.1:8080` ở bước 4 của wizard, hoặc chạy `mythcrawl scan -c config.yaml --burp http://127.0.0.1:8080`.
+3. HTTPS chạy được ngay, **không cần cài CA của Burp**, vì trình duyệt của tool bỏ qua lỗi chứng chỉ.
+4. Lọc theo role trong *HTTP history*: *Filter → Search term* `X-Role-Tag: admin`.
+
+**Có cần mỗi role một cổng không?** Thường là **không**. Mỗi role đã có trình duyệt riêng, và tag được gắn ngay
+trong trình duyệt, nên mọi role dùng chung cổng 8080 vẫn đúng. Chỉ dùng cổng riêng khi quy trình của team
+bắt buộc mỗi tài khoản một listener:
+1. Bật thêm listener 8081, 8082… trong Burp.
+2. Ở bước 4, trả lời "Có" cho câu hỏi cổng riêng, rồi khai cổng cho từng role.
+
+Tool **không tự mở cổng**: nó gửi traffic tới cổng bạn khai.
+
+**Kiểm tra:** sheet **Tag audit** đếm số request thiếu tag, sai tag và lẫn phiên giữa các role. Cả ba phải bằng 0 (PASS).
 
 ## Weaver (AI)
-Tool gọi Weaver qua HTTP: `POST <server_url>/api/v1/fast/<chức năng>` kèm header `Authorization: Bearer <api_key>`.
+Weaver chỉ chạy ở **pha 2**, đúng những chỗ thuật toán đánh dấu.
+- Tool gọi: `POST <server_url>/api/v1/fast/<chức năng>` kèm header `Authorization: Bearer <api_key>`.
+- Nếu gateway lỗi, tắt hoặc thiếu key, tool tự quay về chỉ chạy thuật toán.
 
-- **Weaver thật:** chạy `weaver_gateway/app.py` (xem `weaver_gateway/docker-compose.example.yml`). Gateway cần hai loại key:
-  - `GATEWAY_API_KEYS`: key mà tool dùng để gọi gateway; nhập vào wizard;
-  - `LLM_API_KEY` + `LLM_BASE_URL`: key của nhà cung cấp LLM. Hỗ trợ API kiểu OpenAI: OpenAI, GLM, hoặc
-    Ollama/vLLM tự host.
-- **Demo khi chưa có key:** `mythcrawl weaver-mock`. Đây là gateway giả lập, chỉ dùng luật đơn giản (**không phải AI**).
-- Chạy chỉ bằng thuật toán: thêm `--no-llm`.
-- Với target thật của khách hàng: hỏi trước khi gửi nội dung trang cho LLM bên ngoài. Nên ưu tiên LLM tự host.
+**A. Demo, không cần LLM key**
+```bash
+mythcrawl weaver-mock --port 8088
+```
+Đây là gateway giả lập, chỉ dùng luật đơn giản (**không phải AI**). Trong wizard, khai địa chỉ `http://127.0.0.1:8088`;
+API key nhập gì cũng được.
 
-## An toàn
-- Mặc định `capture_only`: request ghi (POST/PUT/DELETE) **bị giữ lại**, không tới server; tool trả về response
-  giả để giao diện chạy tiếp. Request vẫn được ghi vào báo cáo.
-- Không bao giờ bấm Đăng xuất. Các nút Xóa, Thanh toán, Đổi mật khẩu bị chặn ở chế độ `read_only`.
-- `active` (gửi thật) chỉ dùng trên lab hoặc staging đã được phép.
-- `config.yaml`, file phiên `output/sessions/*.json` và báo cáo chứa cookie/token: **không commit, không chia sẻ**.
+**B. Weaver thật trên máy bạn** (đã chạy `pipx inject mythcrawl fastapi uvicorn`)
+```bash
+export LLM_API_KEY='sk-...'      # Windows PowerShell: $env:LLM_API_KEY='sk-...'
+mythcrawl weaver-serve --api-keys team-key-1 --port 8088
+```
+- Đổi nhà cung cấp bằng `--llm-base-url` và `--llm-model`:
+  - GLM: `--llm-base-url https://open.bigmodel.cn/api/paas/v4 --llm-model glm-4-flash`
+  - Ollama tự host (không cần key): `--llm-base-url http://127.0.0.1:11434/v1 --llm-model qwen2.5`
+- Trong wizard: địa chỉ `http://127.0.0.1:8088`, API key `team-key-1`.
+- Yêu cầu: nhà cung cấp phải có API kiểu OpenAI (`/chat/completions`) và hỗ trợ trả JSON
+  (`response_format: json_object`). Thử nhanh trước bằng `mythcrawl demo --weaver http://127.0.0.1:8088 --weaver-key team-key-1`.
+
+**C. Một gateway dùng chung cho cả team**
+- Trên server: `mythcrawl weaver-serve --host 0.0.0.0 --api-keys key-an,key-binh,key-chi`
+  (hoặc dùng `weaver_gateway/docker-compose.example.yml`).
+- Mỗi người dùng key riêng và lưu một lần: `mythcrawl auth --server-url http://<server>:8088 --api-key key-an`.
+
+**Có hai loại key, đừng nhầm:**
+- `--api-keys`: key để tool gọi gateway; nhập vào wizard.
+- `LLM_API_KEY`: key của nhà cung cấp LLM; chỉ nằm trên máy chạy gateway.
+
+Với target thật của khách hàng, hỏi trước khi gửi nội dung trang cho LLM bên ngoài. Nên dùng LLM tự host.
+
+## Chạy & theo dõi
+```bash
+mythcrawl scan -c config.yaml                 # thuật toán + Weaver (nếu bật trong file)
+mythcrawl scan -c config.yaml --no-llm        # chỉ thuật toán
+mythcrawl scan -c config.yaml --burp http://127.0.0.1:8080 --headed   # qua Burp, hiện trình duyệt
+mythcrawl scan -c config.yaml --probe-ghosts --rounds 6               # tăng độ phủ
+mythcrawl scan -c config.yaml --dry-run       # chỉ kiểm tra file config
+mythcrawl scan -u https://app.acme.vn -H "Authorization: Bearer eyJ..."   # quét nhanh 1 URL, không cần file
+```
+Trong khi chạy, mỗi role in ra:
+- `Done states=… endpoints=…`: số màn hình đã đi và số API tìm được;
+- `Coverage: rounds=… map=x/y`: số vòng đã chạy và tỷ lệ phủ bản đồ API;
+- `Weaver (AI): … API mới nhờ AI=…`: kết quả pha 2.
+
+Cuối cùng là bảng tổng kết và dòng **Tag audit: PASS/FAIL**.
+
+- **Ctrl+C:** tool dừng role đang chạy, vẫn lưu phần kết quả đã có và xuất Excel.
+- **Log chi tiết:** `output/telemetry.jsonl`. Request thô của từng role: `output/api_capture_<role>.jsonl`.
+
+## File config (config.yaml)
+Wizard ghi ra một file YAML gọn. File sửa tay được, mở lại bằng `mythcrawl init --from config.yaml`. Ví dụ:
+```yaml
+target_url: https://app.acme.vn
+scope_hosts: [api.acme.vn]
+upstream_proxy: http://127.0.0.1:8080
+tagging:
+  static_headers: {X-Pentest-Team: red}
+roles:
+- label: admin                 # role quyền cao nhất trước
+  privilege_rank: 0
+  login:
+    login_url: https://app.acme.vn/login
+    username: admin@acme.vn
+    password: ${MC_PASS_ADMIN}
+- label: staff                 # SSO: dùng JWT có sẵn
+  privilege_rank: 1
+  account_ref: staff@acme.vn
+  extra_headers: {Authorization: '${MC_TOKEN_STAFF_AUTHORIZATION}'}
+  session_check_url: /api/me
+- label: auditor               # SSO: tự đăng nhập bằng `mythcrawl login`
+  privilege_rank: 2
+  manual_login: true
+weaver: {enabled: true, server_url: http://127.0.0.1:8088, api_key: team-key-1}
+```
+**Biến môi trường** cho mật khẩu và token phải được đặt trước khi chạy:
+- Linux/macOS: `export MC_PASS_ADMIN='...'`
+- Windows PowerShell: `$env:MC_PASS_ADMIN='...'`
+
+Thiếu biến nào, tool báo rõ tên biến đó. Có thể ghi thẳng giá trị vào file nếu chấp nhận rủi ro,
+nhưng **không commit và không gửi** file đó cho người khác.
 
 ## Đọc kết quả
 File `output/mythcrawl_report.xlsx` gồm 8 sheet:
-1. **APIs**: Method, Path, Name (đường đi trên giao diện), request mẫu, cột *Found by* (Thuật toán / Weaver).
-2. **Role matrix**: role nào gọi được API nào (`reached` / `reached_but_denied` / `not_reached`).
-3. **BFLA candidates**: ứng viên lỗi phân quyền.
-4. **UI map**: màn hình → thao tác → API.
-5. **Raw requests**: mọi request kèm tag đã gắn.
-6. **Accounts**: tóm tắt theo role.
-7. **Coverage**: độ phủ bản đồ (JS/OpenAPI/route), từng vòng crawl, API mới nhờ AI, mục chưa phủ kèm lý do.
-8. **Tag audit**: PASS/FAIL cùng chi tiết lỗi.
+1. **APIs**: Method, Path, Name (đường đi trên giao diện để tái hiện), Form Data, request mẫu.
+   Cột **Found by** cho biết ai tìm ra: Thuật toán, Weaver (AI), hay chỉ thấy trong bản đồ JS/OpenAPI.
+2. **Role matrix**: mỗi API × mỗi role, gồm `reached` (gọi được), `reached_but_denied` (gọi nhưng bị 401/403)
+   và `not_reached` (giao diện role đó không dẫn tới).
+3. **BFLA candidates**: ứng viên lỗi phân quyền, để kiểm chứng tiếp.
+4. **UI map**: màn hình → chuỗi thao tác → API.
+5. **Raw requests**: mọi request, kèm cột *Applied Tags* (tag đã gắn) và *Round* (vòng crawl).
+6. **Accounts**: tóm tắt theo role (số màn hình, số thao tác, lý do dừng).
+7. **Coverage**:
+   - % bản đồ API đã gọi tới;
+   - từng vòng crawl có bao nhiêu API mới;
+   - số API mới nhờ Weaver;
+   - **mọi API hay route chưa phủ, kèm lý do**.
+8. **Tag audit**: PASS/FAIL, ba bộ đếm lỗi, và chi tiết từng request lỗi.
+
+## An toàn
+- `capture_only` (mặc định): request ghi (POST/PUT/DELETE) **bị giữ lại, không tới server**. Tool trả về response giả
+  để giao diện chạy tiếp, và request vẫn được ghi vào báo cáo với đánh dấu `VIRTUAL_200`.
+- `read_only`: bỏ qua thao tác ghi và các nút nguy hiểm.
+- `active`: gửi thật. **Chỉ dùng trên lab hoặc staging đã được phép.**
+- Tool không bao giờ bấm Đăng xuất và không gọi thử các đường dẫn mang tính phá hủy.
+- File chứa bí mật, **không commit, không chia sẻ**:
+  - `config.yaml`;
+  - `output/sessions/*.json` (phiên đăng nhập);
+  - báo cáo Excel và jsonl (chứa cookie/token trong request mẫu).
+
+## Xử lý sự cố
+| Hiện tượng | Cách xử lý |
+|---|---|
+| `mythcrawl: command not found` | `pipx ensurepath`, rồi mở terminal mới |
+| Không mở được trình duyệt | `mythcrawl setup` (Linux: `--with-deps`); kiểm tra lại bằng `mythcrawl setup --check` |
+| `Thiếu biến môi trường: MC_PASS_...` | `export MC_PASS_...='...'`, hoặc chạy ngay sau wizard (wizard giữ sẵn mật khẩu trong bộ nhớ) |
+| Đăng nhập ✗ (`matkhau`) | Chạy `--headed` để xem; khai selector tay; thêm selector chỉ có khi đã đăng nhập |
+| App có SSO/MFA/captcha | Dùng `token` hoặc `thucong` |
+| `phiên/token không hợp lệ — HTTP 401` | Lấy token mới, hoặc chạy lại `mythcrawl login` |
+| Burp không thấy request | Burp đã bật? Intercept đã tắt? Đúng cổng chưa? Thử `--burp http://127.0.0.1:8080` |
+| Tag audit FAIL | Xem chi tiết trong sheet Tag audit. `session_mixup` = hai role đang dùng chung một token/cookie |
+| `Weaver: không kết nối được` | Gateway đã chạy chưa? Đúng địa chỉ, đúng key chưa? Tool vẫn chạy được, chỉ bằng thuật toán |
+| Ít API | Tăng ngân sách (`vua`/`ky`), tăng `--rounds`, khai thêm host API vào scope, bật `--probe-ghosts` (nếu được phép) |
+| `weaver-serve` báo thiếu fastapi | `pipx inject mythcrawl fastapi uvicorn` |
 
 ## Lệnh
 | Lệnh | Việc |
 |---|---|
 | `mythcrawl` | Menu interactive |
-| `mythcrawl init [--from f]` | Cấu hình từng bước, lưu YAML, chạy luôn |
-| `mythcrawl scan -c config.yaml` | Chạy từ file (`--no-llm`, `--burp URL`, `--probe-ghosts`, `--headed`) |
-| `mythcrawl scan -u URL -H "Authorization: Bearer ..."` | Quét nhanh 1 URL, gắn sẵn header phiên |
-| `mythcrawl login -c f --role R` | Đăng nhập thủ công (SSO/MFA), lưu phiên |
-| `mythcrawl weaver-mock` | Weaver giả lập để demo |
-| `mythcrawl auth` | Lưu địa chỉ và key Weaver dùng chung |
-| `python -m mythcrawl.lab.demo` | Demo trên app lab có sẵn |
-| `mythcrawl guide` | Hướng dẫn này |
+| `mythcrawl setup [--check] [--with-deps]` | Cài / kiểm tra trình duyệt |
+| `mythcrawl demo [--weaver mock/off/URL] [--burp URL] [--headed]` | Demo trên app lab có sẵn |
+| `mythcrawl init [-o file] [--from file]` | Cấu hình từng bước, lưu YAML, chạy luôn |
+| `mythcrawl scan -c file [--no-llm] [--burp URL] [--headed] [--probe-ghosts] [--rounds N]` | Chạy từ file |
+| `mythcrawl scan -u URL [-H "Header: v"] [--cookie "k=v"]` | Quét nhanh 1 URL |
+| `mythcrawl login -c file --role R` | Đăng nhập thủ công (SSO/MFA), lưu phiên |
+| `mythcrawl weaver-mock [--port]` | Weaver giả lập (demo) |
+| `mythcrawl weaver-serve --api-keys k [--llm-base-url] [--llm-model]` | Weaver thật (gọi LLM) |
+| `mythcrawl auth --server-url URL --api-key K` | Lưu địa chỉ và key Weaver dùng chung |
+| `mythcrawl guide [mục]` · `--export file.md` | Hướng dẫn này |

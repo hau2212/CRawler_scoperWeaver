@@ -14,8 +14,8 @@ Việc đang chờ mentor trả lời: xem `DECISIONS.md` mục "Câu hỏi mở
 
 ## Demo hiện có (giai đoạn 1 + 3 bản đầu)
 ```bash
-python -m mythcrawl.lab.demo                    # app lab 2 role, in kết quả tag audit + độ phủ
-python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080
+mythcrawl demo                    # app lab 2 role, in kết quả tag audit + độ phủ
+mythcrawl demo --burp http://127.0.0.1:8080
 ```
 Demo chứng minh: (1) tag đúng ở cả phía crawler lẫn phía server; (2) màn hình chỉ có trong bảng router JS (không
 có nút nào dẫn tới) vẫn được crawl ở vòng 2; (3) API chỉ có trong JS được liệt kê kèm lý do, hoặc gọi thử với `--probe-ghosts`.

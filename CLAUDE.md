@@ -35,8 +35,8 @@ API + request mẫu của từng role, **mọi request đều mang tag đúng**,
 pip install -e ".[dev]" && playwright install chromium   # cài
 mythcrawl                                                 # menu interactive (hướng dẫn: mythcrawl guide, docs/HUONG_DAN.md)
 pytest -q                                                 # toàn bộ test (~4-5 phút, có Playwright thật)
-python -m mythcrawl.lab.demo                              # demo end-to-end trên app lab (2 role)
-python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 # demo, đẩy traffic đã gắn tag vào Burp
+mythcrawl demo                                            # demo end-to-end trên app lab (2 role)
+mythcrawl demo --burp http://127.0.0.1:8080               # demo, đẩy traffic đã gắn tag vào Burp
 mythcrawl scan -c config.yaml --no-llm                    # chạy thật
 ```
 
