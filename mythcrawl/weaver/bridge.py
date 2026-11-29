@@ -78,9 +78,50 @@ class WeaverBridge:
         self.tokens_used: int = 0
         self.consecutive_errors: int = 0
         self.circuit_open: bool = False
+        # Paused during the algorithm phase when weaver.phase == "after"
+        self.paused: bool = False
+        self.reachable: Optional[bool] = None
+
+    @property
+    def can_assist(self) -> bool:
+        """Could Weaver help if un-paused? (enabled, configured, reachable, within budget)."""
+        if self.force_no_llm or not self.config.enabled or self.circuit_open or not self.server_url:
+            return False
+        if self.reachable is False:
+            return False
+        return self.calls_made < self.config.max_llm_calls and self.tokens_used < self.config.max_tokens
+
+    def unavailable_reason(self) -> str:
+        if self.force_no_llm:
+            return "chạy với --no-llm"
+        if not self.config.enabled:
+            return "weaver.enabled = false"
+        if not self.server_url:
+            return "chưa cấu hình weaver.server_url"
+        if self.reachable is False:
+            return f"không kết nối được {self.server_url}"
+        if self.circuit_open:
+            return "gateway lỗi liên tiếp (circuit breaker)"
+        return "hết ngân sách LLM"
+
+    async def check_health(self) -> bool:
+        """GET /health once; result cached in `reachable`."""
+        if not self.server_url:
+            self.reachable = False
+            return False
+        try:
+            async with httpx.AsyncClient(timeout=min(5.0, self.config.timeout_seconds), verify=False) as client:
+                resp = await client.get(f"{self.server_url}/health")
+            self.reachable = resp.status_code < 500
+        except httpx.HTTPError:
+            self.reachable = False
+        self.logger.log("weaver_health", server_url=self.server_url, reachable=self.reachable)
+        return bool(self.reachable)
 
     @property
     def active(self) -> bool:
+        if self.paused or self.reachable is False:
+            return False
         if self.force_no_llm or not self.config.enabled or self.circuit_open:
             return False
         if not self.server_url:
@@ -216,6 +257,7 @@ class WeaverBridge:
                 "name": f.get("name"),
                 "type": f.get("type"),
                 "label": f.get("label"),
+                "placeholder": f.get("placeholder"),
                 "required": f.get("required"),
                 "pattern": f.get("pattern"),
                 "minlength": f.get("minlength"),

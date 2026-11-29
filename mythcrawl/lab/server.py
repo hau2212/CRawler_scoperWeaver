@@ -1,4 +1,4 @@
-"""Realistic local multi-role SPA lab server for automated end-to-end verification."""
+"""Local multi-role SPA lab app (used by tests and `python -m mythcrawl.lab.demo`)."""
 
 from __future__ import annotations
 
@@ -116,6 +116,7 @@ APP_JS = r"""
             <button type="button" id="openOrderModalBtn">Tạo đơn hàng</button>
             <button type="button" id="graphqlStatsBtn">Thống kê GraphQL</button>
             <button type="button" id="auditLogBtn">Nhật ký kiểm toán</button>
+            <button type="button" id="voucherModalBtn">Mã giảm giá</button>
             <div class="dropdown">
               <button type="button" id="moreMenuBtn" aria-haspopup="menu" aria-expanded="false">Thêm tùy chọn</button>
               <div id="moreDropdown" class="dropdown-menu" style="display:none;">
@@ -194,6 +195,32 @@ APP_JS = r"""
       await apiFetch("/api/reports/summary");
     };
 
+    // Voucher form with strict client-side validation: generic auto-filled data never passes it,
+    // so no request is sent until a smarter filler (Weaver / AI) reads the placeholder example.
+    document.getElementById("voucherModalBtn").onclick = () => {
+      showModal("Áp mã giảm giá", `
+        <form id="voucherForm" novalidate>
+          <div><label for="voucherCode">Mã voucher</label>
+            <input id="voucherCode" name="voucher_code" placeholder="VD: SALE-2026" required /></div>
+          <p id="voucherError" style="color:#b91c1c"></p>
+          <button type="submit" id="applyVoucherBtn">Áp dụng mã</button>
+        </form>`);
+      document.getElementById("voucherForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const code = document.getElementById("voucherCode").value.trim();
+        if (!/^[A-Z]{4}-[0-9]{4}$/.test(code)) {
+          document.getElementById("voucherError").textContent = "Mã phải có dạng ABCD-1234";
+          return;
+        }
+        await apiFetch("/api/vouchers/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ voucher_code: code })
+        });
+        closeModal();
+      };
+    };
+
     document.getElementById("openOrderModalBtn").onclick = () => {
       showModal("Đặt hàng mới", `
         <form id="orderForm">
@@ -263,6 +290,27 @@ APP_JS = r"""
     };
   }
 
+  // Router table: "#/reports/monthly" is a real screen but NO link/button in the UI points to it.
+  // Only the coverage loop (routes harvested from this bundle) can reach it.
+  const ROUTES = ["#/home", "#/admin", "#/reports/monthly"];
+
+  async function renderMonthly() {
+    document.title = "Báo cáo tháng | LabApp";
+    await apiFetch("/api/reports/monthly");
+    document.getElementById("app").innerHTML = `
+      <header style="display:flex;gap:12px;padding:10px;border-bottom:1px solid #ddd;">
+        <nav aria-label="Menu chính"><a href="#/home" class="nav-link">Trang chủ</a></nav>
+        <span data-testid="user-menu" class="logged-in-badge">Xin chào ${currentUser.role}</span>
+      </header>
+      <main style="padding:16px;">
+        <h1>Báo cáo tháng</h1>
+        <button type="button" id="monthlyDetailBtn">Xem chi tiết theo ngày</button>
+      </main>`;
+    document.getElementById("monthlyDetailBtn").onclick = async () => {
+      await apiFetch("/api/reports/monthly/daily");
+    };
+  }
+
   async function renderApp() {
     const me = await apiFetch("/api/auth/me");
     if (me.status !== 200 || !me.data.role) {
@@ -273,6 +321,9 @@ APP_JS = r"""
     const h = location.hash || "#/home";
     if (h.startsWith("#/admin") && currentUser.role === "admin") {
       return renderAdmin();
+    }
+    if (h.startsWith(ROUTES[2])) {
+      return renderMonthly();
     }
     return renderHome();
   }
@@ -316,6 +367,9 @@ class LabState:
             {"id": 42, "email": "customer@lab.local", "role": "customer"},
         ]
         self.logout_called = False
+        self.vouchers_applied: list[dict[str, Any]] = []
+        # (method, path, cookie role, X-Role-Tag, X-Account-Tag) of every API request the server received
+        self.seen_api_requests: list[tuple[str, str, str, str, str]] = []
 
 
 def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
@@ -326,6 +380,11 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             return
 
         def _role_from_cookie(self) -> str:
+            # Token auth (stands in for a JWT obtained via SSO): "Authorization: Bearer lab-<role>-token"
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                token = auth[7:].strip()
+                return {"lab-admin-token": "admin", "lab-customer-token": "customer"}.get(token, "")
             cookie = self.headers.get("Cookie", "")
             for part in cookie.split(";"):
                 if "=" in part:
@@ -345,6 +404,19 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             self.end_headers()
             self.wfile.write(raw)
 
+        def _log_seen(self) -> None:
+            path = urlparse(self.path).path
+            if path.startswith("/api/") or path == "/graphql":
+                state.seen_api_requests.append(
+                    (
+                        self.command,
+                        path,
+                        self._role_from_cookie(),
+                        self.headers.get("X-Role-Tag", ""),
+                        self.headers.get("X-Account-Tag", ""),
+                    )
+                )
+
         def _read_json(self) -> Dict[str, Any]:
             length = int(self.headers.get("Content-Length", "0") or "0")
             raw = self.rfile.read(length) if length > 0 else b""
@@ -354,6 +426,7 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
                 return {}
 
         def do_GET(self) -> None:
+            self._log_seen()
             parsed = urlparse(self.path)
             path = parsed.path
             role = self._role_from_cookie()
@@ -398,6 +471,21 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
                 self._send_json(200, item)
                 return
 
+            if path == "/api/reports/monthly":
+                self._send_json(200, {"month": "2026-11", "orders": len(state.orders)})
+                return
+
+            if path == "/api/reports/monthly/daily":
+                self._send_json(200, {"days": [{"day": 1, "orders": 0}]})
+                return
+
+            if path == "/api/internal/audit-export":
+                if role == "admin":
+                    self._send_json(200, {"rows": 0})
+                else:
+                    self._send_json(403, {"error": "admin_only"})
+                return
+
             if path == "/api/reports/summary":
                 self._send_json(200, {"totalOrders": len(state.orders), "totalProducts": len(state.products)})
                 return
@@ -426,6 +514,7 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             self._send_json(404, {"error": "not_found"})
 
         def do_POST(self) -> None:
+            self._log_seen()
             path = urlparse(self.path).path
             body = self._read_json()
 
@@ -452,6 +541,11 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
                 self._send_json(201, new_order)
                 return
 
+            if path == "/api/vouchers/apply":
+                state.vouchers_applied.append(body)
+                self._send_json(200, {"applied": True, "discount": 10})
+                return
+
             if path == "/graphql":
                 self._send_json(200, {"data": {"ordersCount": len(state.orders), "totalRevenue": 4200}})
                 return
@@ -459,6 +553,7 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             self._send_json(404, {"error": "not_found"})
 
         def do_PUT(self) -> None:
+            self._log_seen()
             path = urlparse(self.path).path
             if path.startswith("/api/products/"):
                 body = self._read_json()
@@ -467,6 +562,7 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             self._send_json(404, {"error": "not_found"})
 
         def do_DELETE(self) -> None:
+            self._log_seen()
             path = urlparse(self.path).path
             if path.startswith("/api/admin/users/"):
                 uid = path.rsplit("/", 1)[-1]

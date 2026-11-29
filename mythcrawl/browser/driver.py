@@ -99,9 +99,16 @@ class BrowserDriver:
                 "height": self.config.viewport.height,
             },
             "ignore_https_errors": True,
+            # Service workers can issue requests that bypass context.route -> untagged traffic. Block them.
+            "service_workers": "block",
         }
-        if role.extra_headers:
-            context_kwargs["extra_http_headers"] = dict(role.extra_headers)
+        proxy = self.config.proxy_for_role(role)
+        if proxy:
+            # Every request of this role leaves through its own proxy (e.g. Burp) AFTER being tagged by the route guard
+            # "<-loopback>" stops Chromium from silently bypassing the proxy for localhost / 127.0.0.1 targets
+            context_kwargs["proxy"] = {"server": proxy, "bypass": "<-loopback>"}
+        # NOTE: role.extra_headers (e.g. a JWT) are injected by the route guard on IN-SCOPE requests only,
+        # so a token is never sent to third-party hosts.
 
         state_path = Path(role.storage_state_path) if role.storage_state_path else None
         if load_existing_state and state_path and state_path.exists():
@@ -109,6 +116,8 @@ class BrowserDriver:
 
         context = await self._browser.new_context(**context_kwargs)
         await context.add_init_script(self._sensor_script)
+        if role.local_storage or role.session_storage:
+            await context.add_init_script(self._storage_seed_script(role))
 
         if role.cookies:
             parsed = urlparse(self.config.target_url)
@@ -133,6 +142,21 @@ class BrowserDriver:
             lambda p: asyncio.create_task(self._close_stray_popup_tab(p, role.label)) if p != page else None,
         )
         return context, page
+
+    def _storage_seed_script(self, role: RoleConfig) -> str:
+        """Seed web storage on the target origin before the app's own scripts run (only keys that are missing,
+        so a token the app refreshes itself is not overwritten)."""
+        import json as _json
+
+        parsed = urlparse(self.config.target_url)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        return (
+            "(() => { try { if (location.origin !== %s) return;"
+            " const seed = (store, items) => { for (const [k, v] of Object.entries(items)) {"
+            " if (store.getItem(k) === null) store.setItem(k, v); } };"
+            " seed(window.localStorage, %s); seed(window.sessionStorage, %s); } catch (e) {} })();"
+            % (_json.dumps(origin), _json.dumps(role.local_storage), _json.dumps(role.session_storage))
+        )
 
     async def _close_stray_popup_tab(self, popup_page: Page, role_label: str) -> None:
         try:

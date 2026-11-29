@@ -4,6 +4,71 @@ Công cụ dòng lệnh (CLI) **Deterministic-First Hybrid Multi-Role Web API Cr
 
 ---
 
+## Làm việc nhóm (nhiều người, mỗi người một Claude)
+Đọc **`CLAUDE.md`** trước tiên (Claude Code tự đọc file này). Bảng việc: `docs/tasks/`, kế hoạch: `docs/PLAN.md`,
+quyết định: `docs/DECISIONS.md`, bản đồ module: `docs/ARCHITECTURE.md`.
+
+## Bắt đầu nhanh
+**Hướng dẫn đầy đủ:** [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md), hoặc gõ `mythcrawl guide` ngay trong terminal.
+
+```bash
+mythcrawl                             # menu interactive: tạo/sửa config, chạy, đăng nhập thủ công, demo, hướng dẫn
+```
+
+### Cấu hình từng bước
+```bash
+mythcrawl init                        # hỏi lần lượt: domain → role/tài khoản → tag → Burp → độ phủ → Weaver (AI) → ngân sách
+mythcrawl init --from config.yaml     # mở file có sẵn để sửa
+mythcrawl scan -c config.yaml         # chạy lại từ file (mật khẩu đọc từ biến môi trường MC_PASS_<ROLE>)
+```
+Wizard và file YAML là hai cách nhìn của cùng một cấu hình: wizard ghi ra file, file chỉnh tay được, mở lại bằng `--from`.
+Trong wizard có thể thử đăng nhập từng tài khoản và kiểm tra kết nối Burp / Weaver ngay.
+
+### Đăng nhập SSO / MFA: bỏ qua bước đăng nhập
+Mỗi role chọn một cách xác thực trong wizard:
+- `matkhau`: tool tự điền form;
+- `token`: dán `Authorization: Bearer <JWT>`, cookie phiên hoặc token localStorage, và tool crawl luôn;
+- `thucong`: `mythcrawl login -c config.yaml --role admin` mở trình duyệt để bạn tự đăng nhập, tool lưu phiên lại;
+- `khong`: không đăng nhập.
+
+Khai `session_check_url` (ví dụ `/api/me`) để tool dừng role và báo rõ khi token sai hoặc hết hạn.
+
+### Quy trình 2 pha: thuật toán trước, Weaver (AI) sau
+1. **Thuật toán** crawl toàn bộ (không gọi LLM): click, điền form tự sinh, vòng lặp độ phủ.
+   Những chỗ nó không xử lý được sẽ được **đánh dấu**: form điền xong không sinh request (không qua validate),
+   nút chưa rõ nghĩa bị bỏ qua.
+2. **Weaver (AI)** chỉ quay lại đúng những chỗ đã đánh dấu (ngân sách riêng `weaver.phase_time_seconds`).
+   Excel cột `Found by` cho biết API do thuật toán hay Weaver tìm ra; sheet Coverage có số API mới nhờ AI.
+
+Chưa có LLM key? Chạy gateway giả lập (luật đơn giản, không phải AI) để demo pha 2:
+```bash
+mythcrawl weaver-mock --port 8088     # rồi đặt weaver.server_url = http://127.0.0.1:8088
+```
+Với LLM thật: chạy `weaver_gateway/app.py` (xem `docker-compose.example.yml`) và trỏ `weaver.server_url` vào đó.
+
+## Demo nhanh (app lab có sẵn, 2 role)
+```bash
+pip install -e ".[dev]" && playwright install chromium
+python -m mythcrawl.lab.demo                                   # thuật toán + Weaver mock, tag audit, độ phủ, Excel
+python -m mythcrawl.lab.demo --weaver off                      # chỉ thuật toán
+python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 --probe-ghosts
+```
+
+## Gắn tag & Burp
+Mọi request trong scope được crawler (không phải AI) ghi đè header `X-Role-Tag`, `X-Account-Tag` + `tagging.static_headers`
++ `roles[].tag_headers`, rồi đi qua `upstream_proxy` (Burp) — hoặc `roles[].proxy` nếu mỗi tài khoản một cổng.
+Sheet **Tag audit** đếm request thiếu tag / sai tag / lẫn phiên đăng nhập giữa role: cả ba phải bằng 0.
+```bash
+mythcrawl scan -c config.yaml --no-llm --burp http://127.0.0.1:8080
+```
+
+## Độ phủ
+Mỗi role chạy nhiều vòng: vòng 1 crawl từ URL bắt đầu; các vòng sau mở route tìm thấy trong JS (router, hash link)
+và (tùy chọn `--probe-ghosts`) gọi thử GET chỉ có trong bản đồ JS/OpenAPI. Dừng khi không còn API mới.
+Sheet **Coverage**: % bản đồ đã phủ, thống kê từng vòng, mọi API/route chưa phủ kèm lý do.
+
+---
+
 ## Kiến trúc 2 tầng
 1. **Local / Edge CLI (`mythcrawl`)**: Chạy tại máy người dùng, mạng nội bộ hoặc GitHub Actions; cầm lái vòng lặp quét tất định theo thứ tự quyền từ cao xuống thấp (`R0 Admin -> R1..Rn`), hoạt động độc lập 100% với `--no-llm`.
 2. **Central Control Plane (`ScopeWeaver` + `weaver_gateway/app.py`)**: Đặt tập trung trên 1 server chung để quản lý API Key LLM gốc, Shared Cache và Web GUI; máy CLI chỉ cần gắn `server_url` + `api_key` qua `mythcrawl auth`.
@@ -52,10 +117,12 @@ mythcrawl scan -u https://app.example.com --sync
 mythcrawl inspect-dom --url http://127.0.0.1:3000
 ```
 
-## Đầu ra Excel (`mythcrawl_report.xlsx` — 6 Sheets)
+## Đầu ra Excel (`mythcrawl_report.xlsx` — 8 Sheets)
 1. **`APIs`**: 4 cột cốt lõi đứng đầu **`STT | Method | Path | Name (/ > Trang chủ > ... > button "A")`** kèm `Page URL`, `Form Data`, `Trigger`, `Role Status Summary` và link ảnh nút bấm (khi bật `--screenshots`).
 2. **`Role matrix`**: Đối soát 3 trạng thái `reached` / `reached_but_denied` / `not_reached` cho từng cặp `(API, Role)`.
 3. **`BFLA candidates`**: Lọc sẵn ứng viên phân quyền dọc (`BFLA`) và cô lập đối tượng ngang (`BOLA`).
 4. **`UI map`**: Bản đồ đầy đủ `Role -> State -> UI Action Trail -> API`.
 5. **`Raw requests`**: Toàn bộ request gốc kèm `Request ID` tra ngược.
 6. **`Accounts`**: Tóm tắt độ phủ, số state, tỷ lệ restore và lý do dừng của từng role.
+7. **`Coverage`**: Độ phủ bản đồ theo role, từng vòng crawl, danh sách chưa phủ + lý do.
+8. **`Tag audit`**: PASS/FAIL, số request thiếu tag / sai tag / lẫn phiên, chi tiết từng lỗi.

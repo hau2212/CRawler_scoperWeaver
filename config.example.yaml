@@ -31,7 +31,7 @@ roles:
       password_selector: "input[name='password'], #password"
       submit_selector: "button[type='submit'], #loginButton"
       username: "admin@example.local"
-      password: "admin-password"
+      password: "${MC_PASS_ADMIN}"   # read from env var; or write the password directly
       success_marker_selector: "[data-testid='user-menu'], .logged-in-badge"
       success_url_not_contains: "login"
     storage_state_path: "./output/sessions/admin_state.json"
@@ -46,10 +46,30 @@ roles:
       password_selector: "input[name='password'], #password"
       submit_selector: "button[type='submit'], #loginButton"
       username: "customer@example.local"
-      password: "customer-password"
+      password: "${MC_PASS_CUSTOMER}"
       success_marker_selector: "[data-testid='user-menu'], .logged-in-badge"
       success_url_not_contains: "login"
     storage_state_path: "./output/sessions/customer_state.json"
+
+# Infrastructure tagging (D-002): stamped by the crawler on EVERY in-scope request, overwriting any existing value.
+tagging:
+  enabled: true
+  role_header: "X-Role-Tag"        # value = roles[].label
+  account_header: "X-Account-Tag"  # value = roles[].account_ref
+  static_headers: {}               # headers of the team's current process, e.g. {"X-Pentest-Team": "red"}
+# Per-role extras: roles[].tag_headers: {"X-Ticket": "PA-123"}; per-role proxy: roles[].proxy: "http://127.0.0.1:8082"
+
+# Upstream proxy for all roles (Burp). Leave empty to go direct.
+upstream_proxy: ""   # e.g. "http://127.0.0.1:8080"
+
+# Coverage loop (D-003)
+coverage:
+  enabled: true
+  max_rounds: 4
+  stable_rounds: 1
+  seed_routes_from_js: true
+  probe_ghost_get: false   # directly GET endpoints only seen in JS/OpenAPI (ask before enabling on real targets)
+  max_ghost_probes: 40
 
 budget:
   max_time_seconds: 300
@@ -73,3 +93,6 @@ weaver:
   circuit_breaker_threshold: 3
   cache_path: "./output/llm_cache.json"
   sync_on_finish: false
+  phase: "after"            # after = algorithm first (no LLM), then Weaver only on flagged spots; inline = legacy
+  phase_time_seconds: 120   # separate budget for the Weaver phase, per role
+  phase_max_actions: 60
