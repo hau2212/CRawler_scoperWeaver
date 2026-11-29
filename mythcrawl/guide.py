@@ -84,13 +84,16 @@ mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Ela
 2. `cp .env.example .env` → điền `POSTGRES_PASSWORD`, `SCOPEWEAVER_ADMIN_PASSWORD`, `MYTHCRAWL_MCP_TOKEN`, và **2 link
    Burp**: `BURP_PROXY` (proxy listener) + `BURP_MCP_URL` (Burp MCP). Điền mật khẩu tài khoản `MC_PASS_...`.
 3. `cp config/config.example.yaml config/config.yaml` → điền target, role, tài khoản (mật khẩu dạng `${MC_PASS_ADMIN}`).
-4. `docker compose up -d` → service `bootstrap` tự: tạo admin ScopeWeaver, khai MCP `mythcrawl` + `burp`, tạo rule
+4. Lần đầu: `docker compose build mythcrawl` (build image MythCrawl tại máy, ~5–10 phút). Hoặc dùng image có sẵn:
+   đặt `MYTHCRAWL_IMAGE=ghcr.io/hau2212/mythcrawl:<tag>` trong `.env` (tag `latest` chỉ có sau khi merge vào main;
+   gói GHCR mặc định private → bật public trong Package settings hoặc `docker login ghcr.io`).
+5. `docker compose up -d` → service `bootstrap` tự: tạo admin ScopeWeaver, khai MCP `mythcrawl` + `burp`, tạo rule
    **duyệt request ghi** + rule **chặn Burp MCP gửi request**, trỏ proxy MITM của ScopeWeaver sang Burp, nạp skill
    `crawl-api-roles`. Xem kết quả: `docker compose logs bootstrap`.
-5. Mở `http://localhost:8787` → **LLM**: thêm GLM (hoặc model khác) và bật.
-6. Tạo task / chat: *"Dùng skill crawl-api-roles, crawl toàn bộ API của <target> cho mọi role"*.
-7. Khi agent muốn gửi thật một request ghi, ScopeWeaver hiện thẻ **chờ duyệt** → bạn duyệt / từ chối.
-8. Kết quả: Excel trong `deploy/output/run-*/`, Burp HTTP history, Elastic (qua Logger++).
+6. Mở `http://localhost:8787` → **LLM**: thêm GLM (hoặc model khác) và bật.
+7. Tạo task / chat: *"Dùng skill crawl-api-roles, crawl toàn bộ API của <target> cho mọi role"*.
+8. Khi agent muốn gửi thật một request ghi, ScopeWeaver hiện thẻ **chờ duyệt** → bạn duyệt / từ chối.
+9. Kết quả: Excel trong `deploy/output/run-*/`, Burp HTTP history, Elastic (qua Logger++).
 
 **Kiểm tra kết nối:** `docker compose exec mythcrawl mythcrawl doctor` (Burp proxy, Burp MCP, ScopeWeaver, MCP).
 

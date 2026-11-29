@@ -6,6 +6,7 @@ Hướng dẫn đầy đủ: mục **"Bộ Docker: ScopeWeaver làm não"** tron
 ```bash
 cp .env.example .env                              # mật khẩu + 2 link Burp (BURP_PROXY, BURP_MCP_URL)
 cp config/config.example.yaml config/config.yaml  # target, role, tài khoản
+docker compose build mythcrawl                    # lần đầu (hoặc đặt MYTHCRAWL_IMAGE=ghcr.io/... trong .env)
 docker compose up -d
 docker compose logs bootstrap                     # phải thấy các dòng ✓
 ```
