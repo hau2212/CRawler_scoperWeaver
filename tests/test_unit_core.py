@@ -201,7 +201,9 @@ def test_a8_a9_reconciliation_and_excel_columns(tmp_path: Path) -> None:
 
     xlsx = build_excel_report(report, [], tmp_path / "out.xlsx")
     wb = openpyxl.load_workbook(xlsx)
-    assert wb.sheetnames == ["APIs", "Role matrix", "BFLA candidates", "UI map", "Raw requests", "Accounts"]
+    assert wb.sheetnames == [
+        "APIs", "Role matrix", "BFLA candidates", "UI map", "Raw requests", "Accounts", "Coverage", "Tag audit"
+    ]
     headers = [cell.value for cell in wb["APIs"][1]]
     assert headers[:4] == ["STT", "Method", "Path", "Name"]
 
@@ -253,3 +255,69 @@ async def test_b0_llm_invalid_json_fallback_and_circuit_breaker(tmp_path: Path) 
         assert not bridge.active
     finally:
         srv.shutdown()
+
+
+def test_tag_headers_overwrite_and_audit_detects_problems() -> None:
+    from mythcrawl.analysis.tag_audit import audit_tags
+    from mythcrawl.config import TaggingConfig
+    from mythcrawl.models import CapturedRequest
+    from mythcrawl.network.capture import apply_tag_headers, session_fingerprint
+
+    cfg = CrawlerConfig(
+        target_url="http://app.local",
+        tagging=TaggingConfig(static_headers={"X-Pentest": "team-a"}),
+        roles=[
+            RoleConfig(label="admin", privilege_rank=0, account_ref="admin1"),
+            RoleConfig(label="user", privilege_rank=1, account_ref="user1", tag_headers={"X-Ticket": "PA-1"}),
+        ],
+    )
+    tags = cfg.tag_headers_for_role(cfg.roles[1])
+    assert tags == {"X-Pentest": "team-a", "X-Role-Tag": "user", "X-Account-Tag": "user1", "X-Ticket": "PA-1"}
+
+    # Page/agent-set header with the same name (any case) is overwritten, never duplicated
+    out = apply_tag_headers({"x-role-tag": "admin", "accept": "*/*", ":authority": "x"}, tags)
+    assert out["X-Role-Tag"] == "user" and "x-role-tag" not in out and ":authority" not in out
+
+    fp_a = session_fingerprint({"cookie": "sid=A"})
+    fp_b = session_fingerprint({"Cookie": "sid=B"})
+    assert fp_a and fp_b and fp_a != fp_b and session_fingerprint({}) == ""
+
+    def rec(rid, role, applied, fp):
+        return CapturedRequest(request_id=rid, role_label=role, method="GET", url="http://app.local/api/x",
+                               applied_tags=applied, session_fingerprint=fp)
+
+    good_admin = cfg.tag_headers_for_role(cfg.roles[0])
+    records = [
+        rec("1", "admin", good_admin, fp_a),
+        rec("2", "user", tags, fp_b),
+        rec("3", "user", {}, fp_b),                                   # missing
+        rec("4", "user", {**tags, "X-Role-Tag": "admin"}, fp_b),     # wrong value
+        rec("5", "user", tags, fp_a),                                 # admin session used by user
+    ]
+    report = audit_tags(cfg, records)
+    assert report.total_in_scope == 5
+    assert report.missing_tag == 1 and report.wrong_tag == 1
+    assert report.session_mixups == 2  # both sides of the shared admin session are flagged
+    assert not report.passed
+
+
+def test_static_scanner_collects_routes_and_probe_candidates() -> None:
+    from mythcrawl.network.static_js import StaticJsScanner
+
+    cfg = CrawlerConfig(target_url="http://app.local/", roles=[RoleConfig(label="a", privilege_rank=0)])
+    sc = StaticJsScanner(cfg)
+    sc.scan_js_text(
+        "http://app.local/app.js",
+        """const R = ["#/home", "#/reports/monthly", "#/login"];
+           const routes = [{ path: "/orders" }, { path: "/orders/:id" }];
+           fetch("/api/orders"); fetch("/api/users/delete"); fetch(`/api/items/${id}`);
+           const x = "http://app.local/api/v2/stats"; const y = "https://evil.example/api/steal";""",
+    )
+    assert "http://app.local/#/reports/monthly" in sc.routes
+    assert not any("login" in r for r in sc.routes)
+    assert "http://app.local/#/orders" in sc.routes and not any(":id" in r for r in sc.routes)
+    keys = dict(sc.probe_candidates(set()))
+    assert "GET /api/orders" in keys and "GET /api/v2/stats" in keys
+    assert "GET /api/users/delete" not in keys          # destructive -> never probed
+    assert not any("{id}" in k for k in keys)          # needs a real id -> never probed
+    assert not any("steal" in k for k in sc.map_keys())  # out-of-scope host ignored

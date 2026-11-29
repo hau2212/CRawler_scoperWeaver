@@ -99,7 +99,14 @@ class BrowserDriver:
                 "height": self.config.viewport.height,
             },
             "ignore_https_errors": True,
+            # Service workers can issue requests that bypass context.route -> untagged traffic. Block them.
+            "service_workers": "block",
         }
+        proxy = self.config.proxy_for_role(role)
+        if proxy:
+            # Every request of this role leaves through its own proxy (e.g. Burp) AFTER being tagged by the route guard
+            # "<-loopback>" stops Chromium from silently bypassing the proxy for localhost / 127.0.0.1 targets
+            context_kwargs["proxy"] = {"server": proxy, "bypass": "<-loopback>"}
         if role.extra_headers:
             context_kwargs["extra_http_headers"] = dict(role.extra_headers)
 

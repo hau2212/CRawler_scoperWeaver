@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import uuid
@@ -61,6 +62,23 @@ def detect_auth_type(headers: Dict[str, str]) -> str:
     return "none"
 
 
+def session_fingerprint(headers: Dict[str, str]) -> str:
+    """Short, non-reversible hash of the session material actually sent (cookie + authorization)."""
+    low = {k.lower(): v for k, v in headers.items()}
+    material = "|".join([low.get("authorization", ""), low.get("cookie", "")]).strip("|")
+    if not material:
+        return ""
+    return hashlib.sha256(material.encode("utf-8", "ignore")).hexdigest()[:12]
+
+
+def apply_tag_headers(headers: Dict[str, str], tags: Dict[str, str]) -> Dict[str, str]:
+    """Overwrite (never append) tag headers case-insensitively; drop HTTP/2 pseudo headers."""
+    tag_keys = {k.lower() for k in tags}
+    out = {k: v for k, v in headers.items() if not k.startswith(":") and k.lower() not in tag_keys}
+    out.update(tags)
+    return out
+
+
 def is_api_like_request(req: Request, url: str) -> bool:
     rtype = (req.resource_type or "").lower()
     if rtype in ("xhr", "fetch", "websocket", "eventsource"):
@@ -85,8 +103,13 @@ class NetworkCaptureManager:
         logger: JsonlLogger,
         output_jsonl: Path,
         static_js_scanner: Optional[StaticJsScanner] = None,
+        tag_headers: Optional[Dict[str, str]] = None,
     ) -> None:
         self.config = config
+        self.tag_headers: Dict[str, str] = dict(tag_headers or {})
+        self.crawl_round: int = 1
+        # id(Request) -> (applied tags, session fingerprint), filled by the route guard
+        self._route_meta: Dict[int, Tuple[Dict[str, str], str]] = {}
         self.role_label = role_label
         self.logger = logger
         self.output_jsonl = output_jsonl
@@ -160,6 +183,17 @@ class NetworkCaptureManager:
             await route.abort("blockedbyclient")
             return
 
+        # 1b. Infrastructure tagging: compute final headers once, remember them for the tag audit
+        try:
+            sent_headers = await req.all_headers()
+        except Exception:
+            sent_headers = dict(req.headers)
+        fingerprint = session_fingerprint(sent_headers)
+        self._route_meta[id(req)] = (dict(self.tag_headers), fingerprint)
+        pending = self._pending_by_req_obj.get(id(req))
+        if pending is not None:
+            self._stamp_record(pending, self.tag_headers, fingerprint)
+
         # 2. Guard against destructive GET links if currently clicking a dangerous element
         if (
             method == "GET"
@@ -211,7 +245,16 @@ class NetworkCaptureManager:
                 await route.abort("blockedbyclient")
                 return
 
-        await route.continue_()
+        if self.tag_headers:
+            await route.continue_(headers=apply_tag_headers(sent_headers, self.tag_headers))
+        else:
+            await route.continue_()
+
+    def _stamp_record(self, rec: CapturedRequest, tags: Dict[str, str], fingerprint: str) -> None:
+        rec.applied_tags = dict(tags)
+        rec.session_fingerprint = fingerprint
+        if tags:
+            rec.request_headers = apply_tag_headers(rec.request_headers, tags)
 
     def _on_request(self, req: Request) -> None:
         url = req.url
@@ -243,6 +286,7 @@ class NetworkCaptureManager:
             asyncio.create_task(self._scan_js_response_async(url, resp))
             return
 
+        self._route_meta.pop(id(req), None)
         rec = self._pending_by_req_obj.pop(id(req), None)
         if rec is None:
             return
@@ -316,7 +360,7 @@ class NetworkCaptureManager:
             form_summary = ""
             shot_path = ""
 
-        return CapturedRequest(
+        rec = CapturedRequest(
             request_id=f"{self.role_label}_{uuid.uuid4().hex[:10]}",
             role_label=self.role_label,
             method="GRAPHQL" if gql_op else method,
@@ -341,7 +385,12 @@ class NetworkCaptureManager:
             action_trail=list(self.ctx.action_trail),
             form_data_summary=form_summary,
             screenshot_path=shot_path,
+            crawl_round=self.crawl_round,
         )
+        meta = self._route_meta.get(id(req))
+        if meta is not None:
+            self._stamp_record(rec, meta[0], meta[1])
+        return rec
 
     def _redact_headers_copy(self, headers: Dict[str, str]) -> Dict[str, str]:
         # Keep header names and safe structure; truncate huge cookies/tokens to keep files manageable

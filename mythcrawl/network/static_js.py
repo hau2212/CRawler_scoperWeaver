@@ -22,6 +22,12 @@ STATIC_NOISE_RE = re.compile(
     re.IGNORECASE,
 )
 TEMPLATE_VAR_RE = re.compile(r"\$\{[^}]+\}")
+# Frontend routes: hash links ("#/reports/monthly") and router configs ({ path: "/orders" })
+HASH_ROUTE_RE = re.compile(r"""["'`](#!?/[A-Za-z0-9_\-./]*)["'`?]""")
+ROUTER_PATH_RE = re.compile(r"""\bpath\s*:\s*["'`](/[A-Za-z0-9_\-./:]*)["'`]""")
+# Absolute in-scope API URLs ("https://api.example.com/v1/orders")
+ABSOLUTE_API_URL_RE = re.compile(r"""["'`](https?://[A-Za-z0-9.\-]+(?::\d+)?)(/[A-Za-z0-9_\-./{}:]+)["'`]""")
+ROUTE_SKIP_RE = re.compile(r"(login|logout|signout|sign-out|register|signup|reset|forgot)", re.IGNORECASE)
 
 OPENAPI_CANDIDATES = (
     "/openapi.json",
@@ -49,6 +55,10 @@ class StaticJsScanner:
         self._scanned_urls: Set[str] = set()
         # endpoint_key -> (method, path_template, source_file, trigger_type, graphql_op)
         self._findings: Dict[str, Tuple[str, str, str, TriggerType, str | None]] = {}
+        # Discovered frontend routes (absolute URLs) -> source file
+        self.routes: Dict[str, str] = {}
+        # endpoint_key -> absolute sample URL for findings living on another in-scope host
+        self._absolute_urls: Dict[str, str] = {}
 
     def scan_js_text(self, source_url: str, body_text: str) -> List[str]:
         if not body_text or source_url in self._scanned_urls:
@@ -70,6 +80,21 @@ class StaticJsScanner:
                 self._findings[key] = ("GET", path_tpl, short_src, TriggerType.GHOST_IN_JS, None)
                 added.append(key)
 
+        for match in ABSOLUTE_API_URL_RE.finditer(text):
+            origin, raw_path = match.group(1), match.group(2)
+            if not self.config.is_host_in_scope(origin + "/") or STATIC_NOISE_RE.search(raw_path):
+                continue
+            if not re.match(r"^/(api|rest|v[1-9]\d*|graphql|auth|admin|internal|services?)(/|$)", raw_path):
+                continue
+            path_tpl = _normalize_static_path(raw_path)
+            key = f"GET {path_tpl}"
+            if key not in self._findings:
+                self._findings[key] = ("GET", path_tpl, short_src, TriggerType.GHOST_IN_JS, None)
+                self._absolute_urls[key] = origin + path_tpl
+                added.append(key)
+
+        self._collect_routes(text, short_src)
+
         for match in GRAPHQL_OP_RE.finditer(text):
             op_name = match.group(2)
             key = f"GRAPHQL {op_name}"
@@ -79,9 +104,67 @@ class StaticJsScanner:
 
         return added
 
-    async def probe_openapi_seeds(self, base_url: str) -> List[str]:
+    def _collect_routes(self, text: str, short_src: str) -> None:
+        base = self.config.target_url
+        parsed = urlparse(base)
+        origin = f"{parsed.scheme}://{parsed.netloc}"
+        for match in HASH_ROUTE_RE.finditer(text):
+            frag = match.group(1)
+            if ROUTE_SKIP_RE.search(frag) or len(frag) > 120:
+                continue
+            self.routes.setdefault(f"{origin}/{frag}", short_src)
+        for match in ROUTER_PATH_RE.finditer(text):
+            path = match.group(1)
+            # Parametrised routes (/orders/:id) cannot be opened without a real id -> skip
+            if ":" in path or "*" in path or ROUTE_SKIP_RE.search(path) or STATIC_NOISE_RE.search(path):
+                continue
+            uses_hash = "#/" in base or any("/#/" in r for r in self.routes)
+            url = f"{origin}/#{path}" if uses_hash else f"{origin}{path}"
+            self.routes.setdefault(url, short_src)
+
+    def map_keys(self) -> Set[str]:
+        """Every endpoint key the static map says should exist."""
+        return set(self._findings.keys())
+
+    def finding_source(self, key: str) -> str:
+        item = self._findings.get(key)
+        if not item:
+            return ""
+        return "openapi" if item[3] == TriggerType.OPENAPI_SEED else f"js:{item[2]}"
+
+    def probe_candidates(self, existing_keys: Set[str]) -> List[Tuple[str, str]]:
+        """(endpoint_key, absolute_url) of mapped GET endpoints safe to call directly."""
+        from mythcrawl.network.safety import is_destructive_get_url
+
+        out: List[Tuple[str, str]] = []
+        existing_paths = {k.split(" ", 1)[1] for k in existing_keys if " " in k}
+        for key, (method, path_tpl, _src, _trig, gql_op) in self._findings.items():
+            if method != "GET" or gql_op or key in existing_keys or path_tpl in existing_paths:
+                continue
+            if "{" in path_tpl or is_destructive_get_url(path_tpl):
+                continue
+            url = self._absolute_urls.get(key) or urljoin(self.config.target_url.rstrip("/") + "/", path_tpl.lstrip("/"))
+            if self.config.is_host_in_scope(url):
+                out.append((key, url))
+        return out
+
+    async def probe_openapi_seeds(
+        self,
+        base_url: str,
+        headers: Dict[str, str] | None = None,
+        proxy: str | None = None,
+    ) -> List[str]:
+        """Probe well-known OpenAPI locations; tagged and sent through the role's proxy like browser traffic."""
         added: List[str] = []
-        async with httpx.AsyncClient(timeout=3.0, verify=False, follow_redirects=False) as client:
+        client_kwargs: Dict[str, object] = {
+            "timeout": 3.0,
+            "verify": False,
+            "follow_redirects": False,
+            "headers": dict(headers or {}),
+        }
+        if proxy:
+            client_kwargs["proxy"] = proxy
+        async with httpx.AsyncClient(**client_kwargs) as client:
             for rel in OPENAPI_CANDIDATES:
                 url = urljoin(base_url.rstrip("/") + "/", rel.lstrip("/"))
                 if not self.config.is_host_in_scope(url):

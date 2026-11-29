@@ -28,6 +28,8 @@ class TriggerType(str, Enum):
     SCROLL = "scroll"
     BACKGROUND_POLLING = "background_polling"
     GHOST_IN_JS = "ghost_in_js"
+    GHOST_PROBE = "ghost_probe"
+    ROUTE_SEED = "route_seed"
     OPENAPI_SEED = "openapi_seed"
 
 
@@ -162,6 +164,11 @@ class CapturedRequest(BaseModel):
     action_trail: List[str] = Field(default_factory=list)
     form_data_summary: str = ""
     screenshot_path: str = ""
+    # Tag headers actually stamped by the route guard (source of truth for the tag audit)
+    applied_tags: Dict[str, str] = Field(default_factory=dict)
+    # Short hash of the session material (cookie / authorization) actually sent; used to detect session mix-ups
+    session_fingerprint: str = ""
+    crawl_round: int = 1
 
 
 class LiveIdRecord(BaseModel):
@@ -223,6 +230,56 @@ class RoleRun(BaseModel):
     ghost_endpoints_count: int = 0
     live_ids: List[LiveIdRecord] = Field(default_factory=list)
     unexplored_notes: List[str] = Field(default_factory=list)
+    coverage: "RoleCoverage | None" = None
+
+
+class UncoveredItem(BaseModel):
+    endpoint_key: str
+    source: str = ""
+    reason: str = ""
+
+
+class RoundStat(BaseModel):
+    round_index: int
+    seeds: int = 0
+    new_endpoints: int = 0
+    total_endpoints: int = 0
+    note: str = ""
+
+
+class RoleCoverage(BaseModel):
+    """How much of the static map (JS bundles + OpenAPI + router routes) was actually reached."""
+
+    role_label: str
+    live_endpoints: int = 0
+    map_endpoints: int = 0
+    map_endpoints_reached: int = 0
+    map_coverage_pct: float = 0.0
+    routes_discovered: int = 0
+    routes_visited: int = 0
+    rounds: List[RoundStat] = Field(default_factory=list)
+    stop_reason: str = ""
+    uncovered: List[UncoveredItem] = Field(default_factory=list)
+
+
+class TagIssue(BaseModel):
+    request_id: str
+    role_label: str
+    method: str
+    url: str
+    issue: str  # "missing" | "wrong_value" | "session_mixup"
+    detail: str = ""
+
+
+class TagAuditReport(BaseModel):
+    total_in_scope: int = 0
+    tagged_ok: int = 0
+    missing_tag: int = 0
+    wrong_tag: int = 0
+    session_mixups: int = 0
+    passed: bool = True
+    expected_tags: Dict[str, Dict[str, str]] = Field(default_factory=dict)
+    issues: List[TagIssue] = Field(default_factory=list)
 
 
 class EndpointRoleStatus(BaseModel):
@@ -270,8 +327,12 @@ class ReconciliationReport(BaseModel):
     bfla_candidates: List[AuthzCandidate] = Field(default_factory=list)
     bola_candidates: List[AuthzCandidate] = Field(default_factory=list)
     role_runs: List[RoleRun] = Field(default_factory=list)
+    tag_audit: TagAuditReport | None = None
     boundary_disclaimer: str = (
         "Ranh giới trách nhiệm: Trạng thái 'not_reached' chỉ kết luận giao diện (UI) của role đó "
         "không dẫn tới endpoint. Việc backend có thực sự chặn truy cập trái phép hay không thuộc "
         "trách nhiệm xác minh của bước AuthZ Replay / ScopeWeaver Verifier."
     )
+
+
+RoleRun.model_rebuild()

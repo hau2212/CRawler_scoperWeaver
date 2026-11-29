@@ -356,6 +356,8 @@ def build_excel_report(
         "UI Action Name",
         "Request Body",
         "Response Preview",
+        "Applied Tags",
+        "Round",
     ]
     ws_raw.append(raw_headers)
     _style_header_row(ws_raw, 1, len(raw_headers))
@@ -377,6 +379,8 @@ def build_excel_report(
                 _excel_safe(req.human_action_name),
                 _excel_safe(req.request_body[:500]),
                 _excel_safe(req.response_body_preview[:500]),
+                _excel_safe("; ".join(f"{k}: {v}" for k, v in req.applied_tags.items()) or "(không có tag)"),
+                req.crawl_round,
             ]
         )
         r_num = idx + 1
@@ -392,7 +396,7 @@ def build_excel_report(
 
     ws_raw.freeze_panes = "E2"
     ws_raw.auto_filter.ref = f"A1:{get_column_letter(len(raw_headers))}{max(2, len(raw_requests) + 1)}"
-    _apply_column_widths(ws_raw, [22, 12, 24, 10, 30, 38, 9, 14, 13, 18, 46, 32, 32])
+    _apply_column_widths(ws_raw, [22, 12, 24, 10, 30, 38, 9, 14, 13, 18, 46, 32, 32, 40, 8])
 
     # ------------------------------------------------------------------
     # Sheet 6: Accounts
@@ -438,5 +442,88 @@ def build_excel_report(
     ws_acc.freeze_panes = "A2"
     _apply_column_widths(ws_acc, [16, 14, 28, 15, 16, 16, 16, 20, 18, 28])
 
+    _build_coverage_sheet(wb, report)
+    _build_tag_audit_sheet(wb, report)
+
     wb.save(str(excel_path))
     return excel_path
+
+
+def _append_rows(ws, headers: List[str], rows: List[List[Any]], widths: List[int], start_row: int = 1) -> int:
+    for c, h in enumerate(headers, start=1):
+        ws.cell(row=start_row, column=c, value=h)
+    _style_header_row(ws, start_row, len(headers))
+    r = start_row
+    for row in rows:
+        r += 1
+        for c, v in enumerate(row, start=1):
+            cell = ws.cell(row=r, column=c, value=_excel_safe(v))
+            cell.font = BODY_FONT
+            cell.border = THIN_BORDER
+            cell.alignment = Alignment(horizontal="left", vertical="top", wrap_text=True)
+    _apply_column_widths(ws, widths)
+    return r
+
+
+def _build_coverage_sheet(wb: Workbook, report: ReconciliationReport) -> None:
+    """Sheet 7: Coverage — per-role map coverage, coverage rounds, and every uncovered item with its reason."""
+    ws = wb.create_sheet("Coverage")
+    summary_rows = []
+    round_rows = []
+    uncovered_rows = []
+    for run in report.role_runs:
+        cov = run.coverage
+        if cov is None:
+            continue
+        summary_rows.append(
+            [run.role_label, cov.live_endpoints, cov.map_endpoints, cov.map_endpoints_reached,
+             cov.map_coverage_pct, f"{cov.routes_visited}/{cov.routes_discovered}", len(cov.rounds), cov.stop_reason]
+        )
+        for rs in cov.rounds:
+            round_rows.append([run.role_label, rs.round_index, rs.seeds, rs.new_endpoints, rs.total_endpoints, rs.note])
+        for item in cov.uncovered:
+            uncovered_rows.append([run.role_label, item.endpoint_key, item.source, item.reason])
+
+    r = _append_rows(
+        ws,
+        ["Role", "API gọi được (live)", "API trong bản đồ", "Bản đồ đã gọi tới", "Độ phủ bản đồ (%)",
+         "Route đã mở / phát hiện", "Số vòng", "Lý do dừng"],
+        summary_rows,
+        [16, 18, 18, 18, 18, 22, 10, 44],
+    )
+    r = _append_rows(ws, ["Role", "Vòng", "Seeds", "API mới", "Tổng API", "Ghi chú"], round_rows,
+                     [16, 18, 18, 18, 18, 22, 10, 44], start_row=r + 2)
+    _append_rows(ws, ["Role", "Chưa phủ (API / route)", "Nguồn", "Lý do"], uncovered_rows,
+                 [16, 40, 22, 70, 18, 22, 10, 44], start_row=r + 2)
+    ws.freeze_panes = "A2"
+
+
+def _build_tag_audit_sheet(wb: Workbook, report: ReconciliationReport) -> None:
+    """Sheet 8: Tag audit — both counters must be 0 (missing/wrong tag, session mix-up)."""
+    ws = wb.create_sheet("Tag audit")
+    ta = report.tag_audit
+    if ta is None:
+        ws.append(["Tag audit chưa chạy"])
+        return
+    summary = [
+        ["Kết quả", "PASS" if ta.passed else "FAIL"],
+        ["Request trong scope", ta.total_in_scope],
+        ["Gắn tag đúng", ta.tagged_ok],
+        ["Thiếu tag (phải = 0)", ta.missing_tag],
+        ["Sai giá trị tag (phải = 0)", ta.wrong_tag],
+        ["Lẫn phiên đăng nhập giữa role (phải = 0)", ta.session_mixups],
+    ]
+    for role, tags in ta.expected_tags.items():
+        summary.append([f"Tag mong đợi — {role}", "; ".join(f"{k}: {v}" for k, v in tags.items())])
+    r = _append_rows(ws, ["Chỉ số", "Giá trị"], summary, [40, 60])
+    status_cell = ws.cell(row=2, column=2)
+    status_cell.font = Font(bold=True, color="FFFFFF")
+    status_cell.fill = PatternFill("solid", fgColor="2E7D32" if ta.passed else "C62828")
+    _append_rows(
+        ws,
+        ["Request ID", "Role", "Method", "URL", "Lỗi", "Chi tiết"],
+        [[i.request_id, i.role_label, i.method, i.url, i.issue, i.detail] for i in ta.issues[:5000]],
+        [40, 60, 10, 50, 16, 50],
+        start_row=r + 2,
+    )
+

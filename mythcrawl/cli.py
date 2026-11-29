@@ -11,6 +11,8 @@ import typer
 from rich.console import Console
 from rich.table import Table
 
+from mythcrawl.analysis.coverage import build_role_coverage
+from mythcrawl.analysis.tag_audit import audit_tags
 from mythcrawl.analysis.normalizer import merge_role_requests
 from mythcrawl.analysis.reconciler import reconcile_multi_role_runs, save_reconciliation_artifacts
 from mythcrawl.browser.driver import BrowserDriver
@@ -57,6 +59,7 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
                 logger=logger,
                 output_jsonl=out_dir / f"api_capture_{role.label}.jsonl",
                 static_js_scanner=static_scanner,
+                tag_headers=config.tag_headers_for_role(role),
             )
             context, page = await driver.create_role_context(role, load_existing_state=True)
             try:
@@ -93,14 +96,34 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
                     ghosts = static_scanner.build_ghost_records(live_keys, role_label=role.label)
                     run_rec.ghost_endpoints_count = len(ghosts)
                     merged_eps.extend(ghosts)
+                else:
+                    ghosts = []
+
+                run_rec.coverage = build_role_coverage(
+                    role_label=role.label,
+                    live_endpoints=merged_eps,
+                    ghost_endpoints=ghosts,
+                    scanner=static_scanner,
+                    rounds=engine.coverage_rounds,
+                    visited_url_norms=engine.visited_url_norms(),
+                    stop_reason=engine.coverage_stop_reason or run_rec.stop_reason,
+                    probe_enabled=config.coverage.probe_ghost_get,
+                    probed_keys=engine._probed_keys,
+                )
 
                 run_rec.endpoints = merged_eps
                 role_runs.append(run_rec)
                 all_raw_requests.extend(capture.records)
 
+                cov = run_rec.coverage
                 console.print(
                     f"   [green]Done[/green] states={run_rec.states_visited}, actions={run_rec.actions_executed}, "
                     f"endpoints={len(merged_eps)}, raw_reqs={len(capture.records)}, stop={run_rec.stop_reason}"
+                )
+                console.print(
+                    f"   Coverage: rounds={len(cov.rounds)}, map={cov.map_endpoints_reached}/{cov.map_endpoints} "
+                    f"({cov.map_coverage_pct}%), routes={cov.routes_visited}/{cov.routes_discovered}, "
+                    f"stop={cov.stop_reason}"
                 )
             finally:
                 await context.close()
@@ -108,6 +131,14 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
         await driver.close()
 
     report = reconcile_multi_role_runs(config.target_url, role_runs)
+    report.tag_audit = audit_tags(config, all_raw_requests)
+    ta = report.tag_audit
+    color = "green" if ta.passed else "red"
+    console.print(
+        f"[bold {color}]Tag audit:[/bold {color}] in_scope={ta.total_in_scope}, ok={ta.tagged_ok}, "
+        f"missing={ta.missing_tag}, wrong={ta.wrong_tag}, session_mixups={ta.session_mixups} -> "
+        f"{'PASS' if ta.passed else 'FAIL'}"
+    )
     save_reconciliation_artifacts(report, out_dir)
     excel_path = build_excel_report(report, all_raw_requests, out_dir / "mythcrawl_report.xlsx")
     dashboard_url = await weaver.sync_report(report)
@@ -151,6 +182,9 @@ def scan_cmd(
     weaver_url: Optional[str] = typer.Option(None, "--weaver-url", help="Override ScopeWeaver / AI Gateway URL"),
     api_key: Optional[str] = typer.Option(None, "--api-key", help="Override API key for ScopeWeaver / AI Gateway"),
     sync: bool = typer.Option(False, "--sync", help="Push finished crawl report to ScopeWeaver central GUI"),
+    burp: Optional[str] = typer.Option(None, "--burp", help="Upstream proxy for every role, e.g. http://127.0.0.1:8080"),
+    probe_ghosts: bool = typer.Option(False, "--probe-ghosts", help="Coverage loop: directly GET endpoints only seen in JS/OpenAPI"),
+    rounds: Optional[int] = typer.Option(None, "--rounds", help="Max coverage rounds per role (default 4)"),
 ) -> None:
     """Run deterministic-first web API crawl and build the 6-sheet Excel report.
 
@@ -212,6 +246,12 @@ def scan_cmd(
         cfg.weaver.api_key = api_key
     if sync:
         cfg.weaver.sync_on_finish = True
+    if burp:
+        cfg.upstream_proxy = burp
+    if probe_ghosts:
+        cfg.coverage.probe_ghost_get = True
+    if rounds is not None:
+        cfg.coverage.max_rounds = rounds
 
     if dry_run:
         console.print("[bold green]Config valid![/bold green]")

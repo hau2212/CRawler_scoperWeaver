@@ -19,6 +19,7 @@ from mythcrawl.models import (
     DangerDecision,
     ElementInfo,
     RoleRun,
+    RoundStat,
     State,
     TriggerType,
     utc_now_iso,
@@ -116,6 +117,11 @@ class TraversalEngine:
         self._table_row_counts: Dict[Tuple[str, str], int] = {}
         self._executed_global_sigs: Set[Tuple[str, str]] = set()
         self._screenshots_dir = output_dir / "screenshots" / role.label
+        # Coverage loop bookkeeping
+        self.coverage_rounds: List[RoundStat] = []
+        self.coverage_stop_reason: str = ""
+        self._seeded_norms: Set[str] = set()
+        self._probed_keys: Set[str] = set()
 
     def _check_budget(self) -> Optional[str]:
         elapsed = time.monotonic() - self.started_monotonic
@@ -158,11 +164,153 @@ class TraversalEngine:
 
         # 2. Optional passive OpenAPI seed probe on target host
         if self.static_js_scanner and self.config.enable_static_js_scan:
-            await self.static_js_scanner.probe_openapi_seeds(self.config.target_url)
+            await self.static_js_scanner.probe_openapi_seeds(
+                self.config.target_url,
+                headers=self.config.tag_headers_for_role(self.role),
+                proxy=self.config.proxy_for_role(self.role),
+            )
 
-        # 3. Navigate to entry URL(s) and measure baseline background polling
+        # 3. Coverage loop: round 1 = normal crawl from entry URLs; next rounds = routes / endpoints from the
+        #    static map that were not reached yet. Stop when rounds stop yielding new endpoints.
         entry_urls = list(self.role.start_urls) if self.role.start_urls else [self.config.target_url]
+        await self._run_coverage_loop(context, page, entry_urls)
+
+        # Finalize role run summary
+        run_record.finished_at = utc_now_iso()
+        run_record.stop_reason = self.stop_reason
+        run_record.states_visited = len(self.state_mgr.visited)
+        run_record.actions_executed = self.actions_executed
+        run_record.restore_attempts = self.state_mgr.restore_attempts
+        run_record.restore_successes = self.state_mgr.restore_successes
+        run_record.raw_requests_count = len(self.capture.records)
+        run_record.live_ids = self.capture.get_live_ids()
+        run_record.unexplored_notes = self.unexplored_notes
+        run_record.budget_used = {
+            "elapsed_seconds": round(time.monotonic() - self.started_monotonic, 2),
+            "states_visited": len(self.state_mgr.visited),
+            "actions_executed": self.actions_executed,
+            "restore_rate_pct": round(
+                100.0 * self.state_mgr.restore_successes / max(1, self.state_mgr.restore_attempts), 1
+            ),
+            "out_of_scope_blocked": len(self.capture.out_of_scope_blocked),
+        }
+        self._log_progress(0)
+        self.logger.log(
+            "role_crawl_finished",
+            role=self.role.label,
+            stop_reason=self.stop_reason,
+            states=run_record.states_visited,
+            actions=run_record.actions_executed,
+            raw_requests=run_record.raw_requests_count,
+        )
+        return run_record
+
+    # ------------------------------------------------------------------ coverage loop
+
+    def _endpoint_keys(self) -> Set[str]:
+        return {r.endpoint_key for r in self.capture.records if r.trigger_type != TriggerType.BACKGROUND_POLLING}
+
+    def visited_url_norms(self) -> Set[str]:
+        return {st.url_norm for st in self.state_mgr.visited.values()}
+
+    def _next_round_seeds(self) -> List[str]:
+        if not (self.static_js_scanner and self.config.coverage.seed_routes_from_js):
+            return []
+        visited = self.visited_url_norms()
+        seeds: List[str] = []
+        for url in sorted(self.static_js_scanner.routes):
+            norm = normalize_url(url)
+            if norm in visited or norm in self._seeded_norms:
+                continue
+            if not self.config.is_host_in_scope(url):
+                continue
+            self._seeded_norms.add(norm)
+            seeds.append(url)
+        return seeds
+
+    async def _probe_ghost_endpoints(self, page: Page, round_idx: int) -> int:
+        """Call mapped-but-unreached GET endpoints from inside the page so the route guard tags and scopes them."""
+        if not (self.static_js_scanner and self.config.coverage.probe_ghost_get):
+            return 0
+        done = 0
+        for key, url in self.static_js_scanner.probe_candidates(self._endpoint_keys()):
+            if key in self._probed_keys or len(self._probed_keys) >= self.config.coverage.max_ghost_probes:
+                continue
+            if self._check_budget():
+                break
+            self._probed_keys.add(key)
+            self.capture.set_action_context(
+                ActionAttributionContext(
+                    state_id=f"ghost_probe_r{round_idx}",
+                    page_url=page.url,
+                    element_signature="ghost_probe",
+                    human_action_name=f"[Gọi thử trực tiếp từ bản đồ {self.static_js_scanner.finding_source(key)}] {key}",
+                    trigger_type=TriggerType.GHOST_PROBE,
+                    allow_destructive_get=False,
+                )
+            )
+            try:
+                await page.evaluate(
+                    "(u) => fetch(u, {credentials: 'include'}).then(r => r.status).catch(() => 0)", url
+                )
+                done += 1
+            except Exception as exc:
+                self.logger.log("ghost_probe_error", role=self.role.label, url=url, error=str(exc), level="warning")
+        if done:
+            await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
+        return done
+
+    async def _run_coverage_loop(self, context: BrowserContext, page: Page, entry_urls: List[str]) -> None:
+        cov = self.config.coverage
+        before = len(self._endpoint_keys())
+        self.capture.crawl_round = 1
+        await self._explore_round(context, page, entry_urls, 1)
+        total = len(self._endpoint_keys())
+        self.coverage_rounds.append(
+            RoundStat(round_index=1, seeds=len(entry_urls), new_endpoints=total - before, total_endpoints=total,
+                      note="crawl từ URL bắt đầu")
+        )
+        if not cov.enabled or cov.max_rounds <= 1:
+            self.coverage_stop_reason = "coverage_loop_disabled"
+            return
+        if self.stop_reason != "completed":
+            self.coverage_stop_reason = self.stop_reason
+            return
+
+        stable = 0
+        self.coverage_stop_reason = f"max_rounds ({cov.max_rounds})"
+        for round_idx in range(2, cov.max_rounds + 1):
+            self.capture.crawl_round = round_idx
+            before = len(self._endpoint_keys())
+            seeds = self._next_round_seeds()
+            probes = await self._probe_ghost_endpoints(page, round_idx)
+            if not seeds and not probes:
+                self.coverage_stop_reason = "no_new_seeds (bản đồ không còn route/API nào chưa thử)"
+                break
+            if seeds:
+                await self._explore_round(context, page, seeds, round_idx)
+            total = len(self._endpoint_keys())
+            new = total - before
+            self.coverage_rounds.append(
+                RoundStat(round_index=round_idx, seeds=len(seeds) + probes, new_endpoints=new, total_endpoints=total,
+                          note=f"{len(seeds)} route từ bản đồ JS, {probes} API gọi thử")
+            )
+            self.logger.log("coverage_round_finished", role=self.role.label, round=round_idx, seeds=len(seeds),
+                            probes=probes, new_endpoints=new, total_endpoints=total)
+            if self.stop_reason != "completed":
+                self.coverage_stop_reason = self.stop_reason
+                break
+            if new == 0:
+                stable += 1
+                if stable >= cov.stable_rounds:
+                    self.coverage_stop_reason = f"stable ({stable} vòng liên tiếp không có API mới)"
+                    break
+            else:
+                stable = 0
+
+    async def _explore_round(self, context: BrowserContext, page: Page, entry_urls: List[str], round_idx: int) -> None:
         frontier: List[State] = []
+        # 3. Navigate to entry URL(s) and measure baseline background polling
 
         for idx, start_url in enumerate(entry_urls):
             self.capture.set_action_context(
@@ -170,18 +318,25 @@ class TraversalEngine:
                     state_id=f"entry_{idx}",
                     page_url=start_url,
                     element_signature="page_load",
-                    human_action_name=build_human_action_name(start_url, "", [], None, is_page_load=True),
+                    human_action_name=build_human_action_name(start_url, "", [], None, is_page_load=True)
+                    + (" [route từ bản đồ JS]" if round_idx > 1 else ""),
                     trigger_type=TriggerType.PAGE_LOAD,
                 )
             )
             await self.driver.navigate_safely(page, start_url)
-            if idx == 0 and self.config.budget.baseline_polling_seconds > 0:
+            if idx == 0 and round_idx == 1 and self.config.budget.baseline_polling_seconds > 0:
                 self.capture.begin_baseline_window()
                 await page.wait_for_timeout(int(self.config.budget.baseline_polling_seconds * 1000))
                 self.capture.end_baseline_window()
 
             raw_dom = await self.driver.extract_dom_state(page)
             root_state, _ = self.state_mgr.create_state_from_dom(raw_dom)
+            if round_idx > 1:
+                # Unknown SPA routes usually fall back to an already-explored screen: don't re-crawl it
+                known_hashes = {st.dom_hash for st in self.state_mgr.visited.values()}
+                if root_state.dom_hash in known_hashes:
+                    self.logger.log("route_seed_duplicate_screen", role=self.role.label, url=start_url)
+                    continue
             if not self.state_mgr.is_visited(root_state.id):
                 frontier.append(root_state)
 
@@ -439,35 +594,6 @@ class TraversalEngine:
             if self.stop_reason != "completed":
                 break
 
-        # Finalize role run summary
-        run_record.finished_at = utc_now_iso()
-        run_record.stop_reason = self.stop_reason
-        run_record.states_visited = len(self.state_mgr.visited)
-        run_record.actions_executed = self.actions_executed
-        run_record.restore_attempts = self.state_mgr.restore_attempts
-        run_record.restore_successes = self.state_mgr.restore_successes
-        run_record.raw_requests_count = len(self.capture.records)
-        run_record.live_ids = self.capture.get_live_ids()
-        run_record.unexplored_notes = self.unexplored_notes
-        run_record.budget_used = {
-            "elapsed_seconds": round(time.monotonic() - self.started_monotonic, 2),
-            "states_visited": len(self.state_mgr.visited),
-            "actions_executed": self.actions_executed,
-            "restore_rate_pct": round(
-                100.0 * self.state_mgr.restore_successes / max(1, self.state_mgr.restore_attempts), 1
-            ),
-            "out_of_scope_blocked": len(self.capture.out_of_scope_blocked),
-        }
-        self._log_progress(len(frontier))
-        self.logger.log(
-            "role_crawl_finished",
-            role=self.role.label,
-            stop_reason=self.stop_reason,
-            states=run_record.states_visited,
-            actions=run_record.actions_executed,
-            raw_requests=run_record.raw_requests_count,
-        )
-        return run_record
 
     async def _enrich_icon_labels(self, page: Page, elements: List[ElementInfo]) -> List[ElementInfo]:
         """Optional B1b slot: ask AI to name completely unlabelled icon-only buttons."""

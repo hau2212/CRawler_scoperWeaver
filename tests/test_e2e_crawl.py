@@ -10,7 +10,7 @@ import pytest
 from mythcrawl.cli import run_full_scan
 from mythcrawl.config import BudgetConfig, CrawlerConfig, LoginConfig, RoleConfig, WriteMode
 from mythcrawl.models import RoleAccessStatus
-from tests.test_app_server import start_lab_server
+from mythcrawl.lab.server import start_lab_server
 
 
 @pytest.mark.asyncio
@@ -109,6 +109,28 @@ async def test_e2e_multi_role_crawl_and_excel_human_names(tmp_path: Path) -> Non
         assert "DELETE /api/admin/users/{id}" in bfla_keys
         assert "GET /api/admin/users" in bfla_keys
 
+        # 4b. Coverage loop: the hidden router-only screen "#/reports/monthly" is reached in round >= 2,
+        #     including the API behind a button on that screen
+        assert "GET /api/reports/monthly" in ep_by_key
+        assert not ep_by_key["GET /api/reports/monthly"].is_ghost_static
+        assert "GET /api/reports/monthly/daily" in ep_by_key
+        assert not ep_by_key["GET /api/reports/monthly/daily"].is_ghost_static
+        admin_cov = next(r.coverage for r in report.role_runs if r.role_label == "admin")
+        assert len(admin_cov.rounds) >= 2
+        assert admin_cov.rounds[1].new_endpoints >= 2
+        assert admin_cov.map_endpoints > 0
+        # probe_ghost_get is off -> the JS-only export API stays uncovered WITH a reason
+        assert any(u.endpoint_key == "GET /api/internal/audit-export" and u.reason for u in admin_cov.uncovered)
+
+        # 4c. Tag audit: every request tagged by infrastructure, verified on BOTH sides
+        assert report.tag_audit is not None and report.tag_audit.passed, report.tag_audit.issues[:5]
+        assert report.tag_audit.total_in_scope > 10
+        server_side = [r for r in lab_state.seen_api_requests if r[2]]  # requests sent with a logged-in session
+        assert server_side, "lab server must have received authenticated API calls"
+        for method, path, cookie_role, role_tag, account_tag in server_side:
+            assert role_tag == cookie_role, f"{method} {path}: X-Role-Tag={role_tag!r} but session={cookie_role!r}"
+            assert account_tag.startswith(cookie_role), (method, path, account_tag)
+
         # 5. Verify Background Polling was separated cleanly
         if "GET /api/heartbeat" in ep_by_key:
             assert ep_by_key["GET /api/heartbeat"].is_background_polling is True
@@ -116,7 +138,10 @@ async def test_e2e_multi_role_crawl_and_excel_human_names(tmp_path: Path) -> Non
         # 6. Verify Final Excel File (.xlsx) Structure & Content (A9)
         assert excel_path.exists()
         wb = openpyxl.load_workbook(excel_path)
-        assert wb.sheetnames == ["APIs", "Role matrix", "BFLA candidates", "UI map", "Raw requests", "Accounts"]
+        assert wb.sheetnames == [
+            "APIs", "Role matrix", "BFLA candidates", "UI map", "Raw requests", "Accounts", "Coverage", "Tag audit"
+        ]
+        assert wb["Tag audit"].cell(2, 2).value == "PASS"
         ws_apis = wb["APIs"]
         header_row = [ws_apis.cell(1, c).value for c in range(1, 7)]
         assert header_row == ["STT", "Method", "Path", "Name", "Page URL", "Form Data"]

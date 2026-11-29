@@ -2,7 +2,7 @@ name: CI — Unit & E2E Playwright Tests
 
 on:
   push:
-    branches: ["main"]
+    branches: ["main", "feat/**", "claude/**"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:

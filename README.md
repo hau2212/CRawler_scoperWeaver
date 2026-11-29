@@ -4,6 +4,32 @@ Công cụ dòng lệnh (CLI) **Deterministic-First Hybrid Multi-Role Web API Cr
 
 ---
 
+## Làm việc nhóm (nhiều người, mỗi người một Claude)
+Đọc **`CLAUDE.md`** trước tiên (Claude Code tự đọc file này). Bảng việc: `docs/tasks/`, kế hoạch: `docs/PLAN.md`,
+quyết định: `docs/DECISIONS.md`, bản đồ module: `docs/ARCHITECTURE.md`.
+
+## Demo nhanh (app lab có sẵn, 2 role)
+```bash
+pip install -e ".[dev]" && playwright install chromium
+python -m mythcrawl.lab.demo                                   # tag audit + độ phủ + Excel
+python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 --probe-ghosts
+```
+
+## Gắn tag & Burp
+Mọi request trong scope được crawler (không phải AI) ghi đè header `X-Role-Tag`, `X-Account-Tag` + `tagging.static_headers`
++ `roles[].tag_headers`, rồi đi qua `upstream_proxy` (Burp) — hoặc `roles[].proxy` nếu mỗi tài khoản một cổng.
+Sheet **Tag audit** đếm request thiếu tag / sai tag / lẫn phiên đăng nhập giữa role: cả ba phải bằng 0.
+```bash
+mythcrawl scan -c config.yaml --no-llm --burp http://127.0.0.1:8080
+```
+
+## Độ phủ
+Mỗi role chạy nhiều vòng: vòng 1 crawl từ URL bắt đầu; các vòng sau mở route tìm thấy trong JS (router, hash link)
+và (tùy chọn `--probe-ghosts`) gọi thử GET chỉ có trong bản đồ JS/OpenAPI. Dừng khi không còn API mới.
+Sheet **Coverage**: % bản đồ đã phủ, thống kê từng vòng, mọi API/route chưa phủ kèm lý do.
+
+---
+
 ## Kiến trúc 2 tầng
 1. **Local / Edge CLI (`mythcrawl`)**: Chạy tại máy người dùng, mạng nội bộ hoặc GitHub Actions; cầm lái vòng lặp quét tất định theo thứ tự quyền từ cao xuống thấp (`R0 Admin -> R1..Rn`), hoạt động độc lập 100% với `--no-llm`.
 2. **Central Control Plane (`ScopeWeaver` + `weaver_gateway/app.py`)**: Đặt tập trung trên 1 server chung để quản lý API Key LLM gốc, Shared Cache và Web GUI; máy CLI chỉ cần gắn `server_url` + `api_key` qua `mythcrawl auth`.
@@ -52,10 +78,12 @@ mythcrawl scan -u https://app.example.com --sync
 mythcrawl inspect-dom --url http://127.0.0.1:3000
 ```
 
-## Đầu ra Excel (`mythcrawl_report.xlsx` — 6 Sheets)
+## Đầu ra Excel (`mythcrawl_report.xlsx` — 8 Sheets)
 1. **`APIs`**: 4 cột cốt lõi đứng đầu **`STT | Method | Path | Name (/ > Trang chủ > ... > button "A")`** kèm `Page URL`, `Form Data`, `Trigger`, `Role Status Summary` và link ảnh nút bấm (khi bật `--screenshots`).
 2. **`Role matrix`**: Đối soát 3 trạng thái `reached` / `reached_but_denied` / `not_reached` cho từng cặp `(API, Role)`.
 3. **`BFLA candidates`**: Lọc sẵn ứng viên phân quyền dọc (`BFLA`) và cô lập đối tượng ngang (`BOLA`).
 4. **`UI map`**: Bản đồ đầy đủ `Role -> State -> UI Action Trail -> API`.
 5. **`Raw requests`**: Toàn bộ request gốc kèm `Request ID` tra ngược.
 6. **`Accounts`**: Tóm tắt độ phủ, số state, tỷ lệ restore và lý do dừng của từng role.
+7. **`Coverage`**: Độ phủ bản đồ theo role, từng vòng crawl, danh sách chưa phủ + lý do.
+8. **`Tag audit`**: PASS/FAIL, số request thiếu tag / sai tag / lẫn phiên, chi tiết từng lỗi.

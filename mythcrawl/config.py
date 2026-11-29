@@ -47,6 +47,10 @@ class RoleConfig(BaseModel):
     start_urls: List[str] = Field(default_factory=list)
     cookies: List[Dict[str, str]] = Field(default_factory=list)
     extra_headers: Dict[str, str] = Field(default_factory=dict)
+    # Per-role tag headers (merged on top of the auto-generated role/account tags; always overwrite)
+    tag_headers: Dict[str, str] = Field(default_factory=dict)
+    # Per-role upstream proxy (e.g. one Burp listener port per account); falls back to CrawlerConfig.upstream_proxy
+    proxy: Optional[str] = None
 
     @field_validator("label")
     @classmethod
@@ -68,6 +72,31 @@ class BudgetConfig(BaseModel):
     baseline_polling_seconds: float = Field(default=2.0, ge=0.0, le=15.0)
     action_settle_ms: int = Field(default=500, ge=100, le=10000)
     max_body_bytes: int = Field(default=16384, ge=512, le=262144)
+
+
+class TaggingConfig(BaseModel):
+    """Infrastructure-level request tagging: the crawler (never the AI) stamps every in-scope request."""
+
+    enabled: bool = True
+    role_header: str = "X-Role-Tag"
+    account_header: str = "X-Account-Tag"
+    # Static headers of the team's current process, added to every in-scope request of every role
+    static_headers: Dict[str, str] = Field(default_factory=dict)
+
+
+class CoverageConfig(BaseModel):
+    """Coverage loop: crawl -> compare with the static API/route map -> seed new tasks -> repeat."""
+
+    enabled: bool = True
+    max_rounds: int = Field(default=4, ge=1, le=20)
+    # Stop after this many consecutive rounds that found no new endpoint
+    stable_rounds: int = Field(default=1, ge=1, le=5)
+    # Use routes found in JS bundles (router config, hash links) as extra entry URLs
+    seed_routes_from_js: bool = True
+    # Directly call GET endpoints that only appear in the JS/OpenAPI map (no {id}, not destructive).
+    # Requests still pass the route guard, so they are tagged, scoped and visible in Burp.
+    probe_ghost_get: bool = False
+    max_ghost_probes: int = Field(default=40, ge=0, le=1000)
 
 
 class WeaverConfig(BaseModel):
@@ -97,6 +126,10 @@ class CrawlerConfig(BaseModel):
     search_keywords: List[str] = Field(default_factory=lambda: ["test", "admin"])
     budget: BudgetConfig = Field(default_factory=BudgetConfig)
     weaver: WeaverConfig = Field(default_factory=WeaverConfig)
+    tagging: TaggingConfig = Field(default_factory=TaggingConfig)
+    coverage: CoverageConfig = Field(default_factory=CoverageConfig)
+    # Upstream proxy for every role (typically Burp: http://127.0.0.1:8080)
+    upstream_proxy: Optional[str] = None
 
     @field_validator("target_url")
     @classmethod
@@ -150,6 +183,22 @@ class CrawlerConfig(BaseModel):
 
     def ordered_roles(self) -> List[RoleConfig]:
         return sorted(self.roles, key=lambda r: (r.privilege_rank, r.label.lower()))
+
+    def proxy_for_role(self, role: RoleConfig) -> Optional[str]:
+        return role.proxy or self.upstream_proxy
+
+    def tag_headers_for_role(self, role: RoleConfig) -> Dict[str, str]:
+        """Exact header values that must be present on every in-scope request of this role."""
+        if not self.tagging.enabled:
+            return {}
+        tags: Dict[str, str] = {}
+        tags.update(self.tagging.static_headers)
+        if self.tagging.role_header:
+            tags[self.tagging.role_header] = role.label
+        if self.tagging.account_header:
+            tags[self.tagging.account_header] = role.account_ref or role.label
+        tags.update(role.tag_headers)
+        return {k: str(v) for k, v in tags.items() if k}
 
     def is_host_in_scope(self, url: str) -> bool:
         try:
