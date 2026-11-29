@@ -100,6 +100,7 @@ def build_excel_report(
         "Count",
         "Aborted / Mocked",
         "Screenshot",
+        "Found by",
     ]
     ws_apis.append(api_headers)
     _style_header_row(ws_apis, 1, len(api_headers))
@@ -144,6 +145,7 @@ def build_excel_report(
             ep.hit_count,
             abort_flag,
             "",
+            {"algorithm": "Thuật toán", "weaver": "Weaver (AI)"}.get(ep.found_in_phase, "Bản đồ JS/OpenAPI"),
         ]
         ws_apis.append(row_values)
         r_num = idx + 1
@@ -160,7 +162,7 @@ def build_excel_report(
                 cell.fill = FILL_GHOST
 
         if ep.screenshot_path:
-            shot_cell = ws_apis.cell(row=r_num, column=len(api_headers))
+            shot_cell = ws_apis.cell(row=r_num, column=api_headers.index("Screenshot") + 1)
             try:
                 rel = os.path.relpath(ep.screenshot_path, excel_path.parent)
             except ValueError:
@@ -477,17 +479,20 @@ def _build_coverage_sheet(wb: Workbook, report: ReconciliationReport) -> None:
             continue
         summary_rows.append(
             [run.role_label, cov.live_endpoints, cov.map_endpoints, cov.map_endpoints_reached,
-             cov.map_coverage_pct, f"{cov.routes_visited}/{cov.routes_discovered}", len(cov.rounds), cov.stop_reason]
+             cov.map_coverage_pct, f"{cov.routes_visited}/{cov.routes_discovered}", len(cov.rounds), cov.stop_reason,
+             cov.weaver_status, cov.weaver_new_endpoints, cov.weaver_llm_calls]
         )
         for rs in cov.rounds:
             round_rows.append([run.role_label, rs.round_index, rs.seeds, rs.new_endpoints, rs.total_endpoints, rs.note])
         for item in cov.uncovered:
             uncovered_rows.append([run.role_label, item.endpoint_key, item.source, item.reason])
+        for item in cov.weaver_flagged:
+            uncovered_rows.append([run.role_label, item.endpoint_key, "cần AI (pha 1 đánh dấu)", item.reason])
 
     r = _append_rows(
         ws,
         ["Role", "API gọi được (live)", "API trong bản đồ", "Bản đồ đã gọi tới", "Độ phủ bản đồ (%)",
-         "Route đã mở / phát hiện", "Số vòng", "Lý do dừng"],
+         "Route đã mở / phát hiện", "Số vòng", "Lý do dừng", "Weaver (AI)", "API mới nhờ AI", "Lượt gọi LLM"],
         summary_rows,
         [16, 18, 18, 18, 18, 22, 10, 44],
     )

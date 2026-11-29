@@ -36,6 +36,8 @@ def build_role_coverage(
     stop_reason: str,
     probe_enabled: bool,
     probed_keys: Set[str],
+    weaver_summary: Optional[dict] = None,
+    weaver_flagged: Optional[List[UncoveredItem]] = None,
 ) -> RoleCoverage:
     live_api = [e for e in live_endpoints if not e.is_ghost_static and not e.is_background_polling]
     map_keys = scanner.map_keys() if scanner else set()
@@ -72,4 +74,9 @@ def build_role_coverage(
         rounds=list(rounds),
         stop_reason=stop_reason,
         uncovered=uncovered,
+        weaver_status=str((weaver_summary or {}).get("status", "")),
+        weaver_targets=int((weaver_summary or {}).get("targets", 0)),
+        weaver_new_endpoints=int((weaver_summary or {}).get("new_endpoints", 0)),
+        weaver_llm_calls=int((weaver_summary or {}).get("llm_calls", 0)),
+        weaver_flagged=list(weaver_flagged or []),
     )

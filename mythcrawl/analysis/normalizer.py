@@ -172,6 +172,7 @@ def merge_role_requests(records: List[CapturedRequest], role_label: str) -> List
                 screenshot_path=best_screenshot,
                 source_state_ids=state_ids,
                 is_background_polling=is_bg_endpoint,
+                found_in_phase="algorithm" if any(r.phase == "algorithm" for r in reqs) else "weaver",
             )
         )
 

@@ -169,6 +169,7 @@ class CapturedRequest(BaseModel):
     # Short hash of the session material (cookie / authorization) actually sent; used to detect session mix-ups
     session_fingerprint: str = ""
     crawl_round: int = 1
+    phase: str = "algorithm"  # "algorithm" | "weaver"
 
 
 class LiveIdRecord(BaseModel):
@@ -209,6 +210,8 @@ class EndpointRecord(BaseModel):
     source_state_ids: List[str] = Field(default_factory=list)
     is_background_polling: bool = False
     is_ghost_static: bool = False
+    # Which pipeline phase first reached it: "algorithm" (deterministic) or "weaver" (AI); "" for map-only ghosts
+    found_in_phase: str = ""
 
 
 class RoleRun(BaseModel):
@@ -260,6 +263,12 @@ class RoleCoverage(BaseModel):
     rounds: List[RoundStat] = Field(default_factory=list)
     stop_reason: str = ""
     uncovered: List[UncoveredItem] = Field(default_factory=list)
+    # Phase 2 (Weaver / AI)
+    weaver_status: str = ""
+    weaver_targets: int = 0
+    weaver_new_endpoints: int = 0
+    weaver_llm_calls: int = 0
+    weaver_flagged: List[UncoveredItem] = Field(default_factory=list)
 
 
 class TagIssue(BaseModel):

@@ -8,10 +8,33 @@ Công cụ dòng lệnh (CLI) **Deterministic-First Hybrid Multi-Role Web API Cr
 Đọc **`CLAUDE.md`** trước tiên (Claude Code tự đọc file này). Bảng việc: `docs/tasks/`, kế hoạch: `docs/PLAN.md`,
 quyết định: `docs/DECISIONS.md`, bản đồ module: `docs/ARCHITECTURE.md`.
 
+## Bắt đầu nhanh: cấu hình từng bước
+```bash
+mythcrawl init                        # hỏi lần lượt: domain → role/tài khoản → tag → Burp → độ phủ → Weaver (AI) → ngân sách
+mythcrawl init --from config.yaml     # mở file có sẵn để sửa
+mythcrawl scan -c config.yaml         # chạy lại từ file (mật khẩu đọc từ biến môi trường MC_PASS_<ROLE>)
+```
+Wizard và file YAML là hai cách nhìn của cùng một cấu hình: wizard ghi ra file, file chỉnh tay được, mở lại bằng `--from`.
+Trong wizard có thể thử đăng nhập từng tài khoản và kiểm tra kết nối Burp / Weaver ngay.
+
+### Quy trình 2 pha: thuật toán trước, Weaver (AI) sau
+1. **Thuật toán** crawl toàn bộ (không gọi LLM): click, điền form tự sinh, vòng lặp độ phủ.
+   Những chỗ nó không xử lý được sẽ được **đánh dấu**: form điền xong không sinh request (không qua validate),
+   nút chưa rõ nghĩa bị bỏ qua.
+2. **Weaver (AI)** chỉ quay lại đúng những chỗ đã đánh dấu (ngân sách riêng `weaver.phase_time_seconds`).
+   Excel cột `Found by` cho biết API do thuật toán hay Weaver tìm ra; sheet Coverage có số API mới nhờ AI.
+
+Chưa có LLM key? Chạy gateway giả lập (luật đơn giản, không phải AI) để demo pha 2:
+```bash
+mythcrawl weaver-mock --port 8088     # rồi đặt weaver.server_url = http://127.0.0.1:8088
+```
+Với LLM thật: chạy `weaver_gateway/app.py` (xem `docker-compose.example.yml`) và trỏ `weaver.server_url` vào đó.
+
 ## Demo nhanh (app lab có sẵn, 2 role)
 ```bash
 pip install -e ".[dev]" && playwright install chromium
-python -m mythcrawl.lab.demo                                   # tag audit + độ phủ + Excel
+python -m mythcrawl.lab.demo                                   # thuật toán + Weaver mock, tag audit, độ phủ, Excel
+python -m mythcrawl.lab.demo --weaver off                      # chỉ thuật toán
 python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 --probe-ghosts
 ```
 

@@ -116,6 +116,7 @@ APP_JS = r"""
             <button type="button" id="openOrderModalBtn">Tạo đơn hàng</button>
             <button type="button" id="graphqlStatsBtn">Thống kê GraphQL</button>
             <button type="button" id="auditLogBtn">Nhật ký kiểm toán</button>
+            <button type="button" id="voucherModalBtn">Mã giảm giá</button>
             <div class="dropdown">
               <button type="button" id="moreMenuBtn" aria-haspopup="menu" aria-expanded="false">Thêm tùy chọn</button>
               <div id="moreDropdown" class="dropdown-menu" style="display:none;">
@@ -192,6 +193,32 @@ APP_JS = r"""
 
     document.getElementById("reportSummaryBtn").onclick = async () => {
       await apiFetch("/api/reports/summary");
+    };
+
+    // Voucher form with strict client-side validation: generic auto-filled data never passes it,
+    // so no request is sent until a smarter filler (Weaver / AI) reads the placeholder example.
+    document.getElementById("voucherModalBtn").onclick = () => {
+      showModal("Áp mã giảm giá", `
+        <form id="voucherForm" novalidate>
+          <div><label for="voucherCode">Mã voucher</label>
+            <input id="voucherCode" name="voucher_code" placeholder="VD: SALE-2026" required /></div>
+          <p id="voucherError" style="color:#b91c1c"></p>
+          <button type="submit" id="applyVoucherBtn">Áp dụng mã</button>
+        </form>`);
+      document.getElementById("voucherForm").onsubmit = async (e) => {
+        e.preventDefault();
+        const code = document.getElementById("voucherCode").value.trim();
+        if (!/^[A-Z]{4}-[0-9]{4}$/.test(code)) {
+          document.getElementById("voucherError").textContent = "Mã phải có dạng ABCD-1234";
+          return;
+        }
+        await apiFetch("/api/vouchers/apply", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ voucher_code: code })
+        });
+        closeModal();
+      };
     };
 
     document.getElementById("openOrderModalBtn").onclick = () => {
@@ -340,6 +367,7 @@ class LabState:
             {"id": 42, "email": "customer@lab.local", "role": "customer"},
         ]
         self.logout_called = False
+        self.vouchers_applied: list[dict[str, Any]] = []
         # (method, path, cookie role, X-Role-Tag, X-Account-Tag) of every API request the server received
         self.seen_api_requests: list[tuple[str, str, str, str, str]] = []
 
@@ -506,6 +534,11 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
                 new_order = {"id": 500 + len(state.orders) + 1, **body}
                 state.orders.append(new_order)
                 self._send_json(201, new_order)
+                return
+
+            if path == "/api/vouchers/apply":
+                state.vouchers_applied.append(body)
+                self._send_json(200, {"applied": True, "discount": 10})
                 return
 
             if path == "/graphql":

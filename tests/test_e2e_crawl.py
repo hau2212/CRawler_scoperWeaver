@@ -122,6 +122,10 @@ async def test_e2e_multi_role_crawl_and_excel_human_names(tmp_path: Path) -> Non
         # probe_ghost_get is off -> the JS-only export API stays uncovered WITH a reason
         assert any(u.endpoint_key == "GET /api/internal/audit-export" and u.reason for u in admin_cov.uncovered)
 
+        # 4b'. Without Weaver the strict voucher form stays unreached but is flagged for the AI phase
+        assert "POST /api/vouchers/apply" not in ep_by_key
+        assert any("Áp dụng mã" in f.endpoint_key for f in admin_cov.weaver_flagged)
+
         # 4c. Tag audit: every request tagged by infrastructure, verified on BOTH sides
         assert report.tag_audit is not None and report.tag_audit.passed, report.tag_audit.issues[:5]
         assert report.tag_audit.total_in_scope > 10

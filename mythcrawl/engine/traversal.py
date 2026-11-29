@@ -122,6 +122,12 @@ class TraversalEngine:
         self.coverage_stop_reason: str = ""
         self._seeded_norms: Set[str] = set()
         self._probed_keys: Set[str] = set()
+        # Two-phase pipeline: "algorithm" (deterministic, no LLM) first, then "weaver" (AI) on what phase 1 flagged
+        self.phase: str = "algorithm"
+        self.ai_targets: Dict[Tuple[str, str], Tuple[State, str, str]] = {}  # (state_id, sig) -> (state, label, reason)
+        self._ai_filter: Dict[str, Set[str]] = {}
+        self._force_state_ids: Set[str] = set()
+        self.weaver_summary: Dict[str, Any] = {"status": "chưa chạy"}
 
     def _check_budget(self) -> Optional[str]:
         elapsed = time.monotonic() - self.started_monotonic
@@ -174,6 +180,10 @@ class TraversalEngine:
         #    static map that were not reached yet. Stop when rounds stop yielding new endpoints.
         entry_urls = list(self.role.start_urls) if self.role.start_urls else [self.config.target_url]
         await self._run_coverage_loop(context, page, entry_urls)
+
+        # 4. Phase 2 — Weaver (AI) only on what the algorithm could not handle
+        if self.config.weaver.enabled and self.config.weaver.phase == "after":
+            await self.run_weaver_phase(context, page)
 
         # Finalize role run summary
         run_record.finished_at = utc_now_iso()
@@ -260,6 +270,83 @@ class TraversalEngine:
             await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
         return done
 
+    # ------------------------------------------------------------------ weaver (AI) phase
+
+    def _submit_was_meaningful(self, n_records_before: int, keys_before: Set[str]) -> bool:
+        """A submit counts as working if it sent a write request or reached an endpoint not seen before."""
+        for rec in self.capture.records[n_records_before:]:
+            if rec.trigger_type == TriggerType.BACKGROUND_POLLING:
+                continue
+            if rec.method != "GET" or rec.endpoint_key not in keys_before:
+                return True
+        return False
+
+    def _flag_for_weaver(self, state: State, el: ElementInfo, reason: str) -> None:
+        if self.phase != "algorithm":
+            return
+        key = (state.id, el.signature)
+        # Same element reached via several URLs (e.g. "/" and "/#/home") -> one AI retry is enough
+        if any(sig == el.signature for (_sid, sig) in self.ai_targets):
+            return
+        if key not in self.ai_targets:
+            self.ai_targets[key] = (state, el.display_step(), reason)
+            self.logger.log("flagged_for_weaver", role=self.role.label, element=el.display_step(), reason=reason)
+
+    async def run_weaver_phase(self, context: BrowserContext, page: Page) -> None:
+        """Phase 2: revisit exactly the spots phase 1 flagged, now with Weaver (LLM) slots enabled."""
+        wcfg = self.config.weaver
+        if not self.ai_targets:
+            self.weaver_summary = {"status": "không cần: thuật toán không gặp chỗ nào cần AI", "targets": 0}
+            return
+        if not self.weaver.can_assist:
+            self.weaver_summary = {
+                "status": f"bỏ qua: {self.weaver.unavailable_reason()}",
+                "targets": len(self.ai_targets),
+            }
+            return
+
+        self.phase = "weaver"
+        self.capture.phase = "weaver"
+        self.weaver.paused = False
+        round_idx = len(self.coverage_rounds) + 1
+        self.capture.crawl_round = round_idx
+        calls_before = self.weaver.calls_made + self.weaver.cache_hits
+
+        # Phase 2 has its own budget so an exhausted phase-1 budget does not silently skip the AI pass
+        phase1_stop = self.stop_reason
+        self.stop_reason = "completed"
+        self.started_monotonic = time.monotonic()
+        self.max_time = wcfg.phase_time_seconds
+        self.max_actions = self.actions_executed + wcfg.phase_max_actions
+        self.max_states = len(self.state_mgr.visited) + wcfg.phase_max_actions
+
+        seeds: Dict[str, State] = {}
+        for (state_id, sig), (state, _label, _reason) in self.ai_targets.items():
+            self._ai_filter.setdefault(state_id, set()).add(sig)
+            self._force_state_ids.add(state_id)
+            seeds[state_id] = state
+
+        before = len(self._endpoint_keys())
+        await self._explore_round(context, page, [], round_idx, seed_states=list(seeds.values()))
+        self._ai_filter.clear()
+        self._force_state_ids.clear()
+        total = len(self._endpoint_keys())
+        new = total - before
+        self.coverage_rounds.append(
+            RoundStat(round_index=round_idx, seeds=len(self.ai_targets), new_endpoints=new, total_endpoints=total,
+                      note=f"Weaver (AI): thử lại {len(self.ai_targets)} chỗ thuật toán đánh dấu")
+        )
+        self.weaver_summary = {
+            "status": "đã chạy",
+            "targets": len(self.ai_targets),
+            "new_endpoints": new,
+            "llm_calls": self.weaver.calls_made + self.weaver.cache_hits - calls_before,
+            "stop": self.stop_reason,
+        }
+        self.logger.log("weaver_phase_finished", role=self.role.label, **self.weaver_summary)
+        if self.stop_reason == "completed":
+            self.stop_reason = phase1_stop
+
     async def _run_coverage_loop(self, context: BrowserContext, page: Page, entry_urls: List[str]) -> None:
         cov = self.config.coverage
         before = len(self._endpoint_keys())
@@ -308,8 +395,15 @@ class TraversalEngine:
             else:
                 stable = 0
 
-    async def _explore_round(self, context: BrowserContext, page: Page, entry_urls: List[str], round_idx: int) -> None:
-        frontier: List[State] = []
+    async def _explore_round(
+        self,
+        context: BrowserContext,
+        page: Page,
+        entry_urls: List[str],
+        round_idx: int,
+        seed_states: Optional[List[State]] = None,
+    ) -> None:
+        frontier: List[State] = list(seed_states or [])
         # 3. Navigate to entry URL(s) and measure baseline background polling
 
         for idx, start_url in enumerate(entry_urls):
@@ -348,8 +442,9 @@ class TraversalEngine:
                 break
 
             state = frontier.pop()
-            if self.state_mgr.is_visited(state.id):
+            if self.state_mgr.is_visited(state.id) and state.id not in self._force_state_ids:
                 continue
+            self._force_state_ids.discard(state.id)
             if state.depth > self.max_depth:
                 continue
 
@@ -395,6 +490,10 @@ class TraversalEngine:
                 el = elements[i]
                 i += 1
 
+                # Weaver phase: on a flagged state only re-try the flagged elements
+                ai_only = self._ai_filter.get(state.id)
+                if ai_only is not None and el.signature not in ai_only:
+                    continue
                 if el.signature in explored_in_state:
                     continue
                 if el.is_modal_close:
@@ -428,11 +527,12 @@ class TraversalEngine:
                     self._table_row_counts[row_bucket_key] = self._table_row_counts.get(row_bucket_key, 0) + 1
 
                 # Avoid endlessly clicking identical nav bar items across every sub-page
-                if (state.url_norm, el.signature) in self._executed_global_sigs:
+                if ai_only is None and (state.url_norm, el.signature) in self._executed_global_sigs:
                     continue
 
                 # Safety evaluation (A6 + optional B1 classify_element)
-                decision = classify_element_heuristic(el)
+                heuristic_decision = classify_element_heuristic(el)
+                decision = heuristic_decision
                 if decision == DangerDecision.UNKNOWN:
                     decision = await self.weaver.classify_element(
                         el=el,
@@ -448,6 +548,8 @@ class TraversalEngine:
                         write_mode=self.config.write_mode.value,
                     )
                     explored_in_state.add(el.signature)
+                    if heuristic_decision == DangerDecision.UNKNOWN:
+                        self._flag_for_weaver(state, el, "Nút chưa rõ nghĩa, thuật toán bỏ qua cho an toàn")
                     continue
 
                 explored_in_state.add(el.signature)
@@ -509,6 +611,11 @@ class TraversalEngine:
                     )
                 )
 
+                # Snapshot so we can tell whether a form submit produced anything meaningful (polling noise ignored)
+                if trigger_type == TriggerType.SUBMIT:
+                    n_records_before = len(self.capture.records)
+                    keys_before = self._endpoint_keys()
+
                 # Execute the UI interaction & re-extract with full error isolation per element
                 try:
                     executed = await self._execute_interaction(page, el, trigger_type)
@@ -516,6 +623,13 @@ class TraversalEngine:
                         continue
                     self.actions_executed += 1
                     await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
+
+                    if trigger_type == TriggerType.SUBMIT and not self._submit_was_meaningful(
+                        n_records_before, keys_before
+                    ):
+                        self._flag_for_weaver(
+                            state, el, "Form không sinh request (dữ liệu tự sinh có thể không qua validate)"
+                        )
 
                     # Recover immediately if a redirect landed on an error/out-of-scope page
                     if (page.url or "").startswith(("chrome-error://", "about:blank")) or (

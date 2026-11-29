@@ -12,11 +12,13 @@ from collections import Counter
 from pathlib import Path
 
 from rich.console import Console
-from rich.table import Table
 
-from mythcrawl.cli import run_full_scan
-from mythcrawl.config import BudgetConfig, CoverageConfig, CrawlerConfig, LoginConfig, RoleConfig, WriteMode
+from mythcrawl.cli import print_run_summary, run_full_scan
+from mythcrawl.config import (
+    BudgetConfig, CoverageConfig, CrawlerConfig, LoginConfig, RoleConfig, WeaverConfig, WriteMode,
+)
 from mythcrawl.lab.server import start_lab_server
+from mythcrawl.weaver.mock_gateway import start_mock_gateway
 
 console = Console()
 
@@ -37,12 +39,25 @@ def main() -> None:
     ap = argparse.ArgumentParser(description="MythCrawl demo trên app lab (admin + customer)")
     ap.add_argument("--burp", default=None, help="Upstream proxy, ví dụ http://127.0.0.1:8080")
     ap.add_argument("--probe-ghosts", action="store_true", help="Gọi thử GET chỉ có trong bản đồ JS")
+    ap.add_argument("--weaver", default="mock",
+                    help="Pha 2 AI: 'mock' (gateway giả lập, mặc định), 'off', hoặc URL Weaver gateway thật")
+    ap.add_argument("--weaver-key", default="", help="API key cho Weaver gateway thật")
     ap.add_argument("--headed", action="store_true", help="Hiện cửa sổ trình duyệt")
     ap.add_argument("--out", default="./output/demo", help="Thư mục kết quả")
     args = ap.parse_args()
 
     server, lab_state, base_url = start_lab_server()
     console.print(f"[bold]App lab chạy tại[/bold] {base_url}  (admin@lab.local / customer@lab.local)")
+    gw = None
+    weaver = WeaverConfig(enabled=False)
+    if args.weaver == "mock":
+        gw, gw_url, _ = start_mock_gateway()
+        weaver = WeaverConfig(enabled=True, server_url=gw_url, api_key="demo",
+                              cache_path=str(Path(args.out) / "llm_cache.json"))
+        console.print(f"[magenta]Weaver mock[/magenta] tại {gw_url} (luật đơn giản, không phải LLM thật)")
+    elif args.weaver != "off":
+        weaver = WeaverConfig(enabled=True, server_url=args.weaver, api_key=args.weaver_key,
+                              cache_path=str(Path(args.out) / "llm_cache.json"))
     try:
         cfg = CrawlerConfig(
             target_url=base_url,
@@ -51,6 +66,7 @@ def main() -> None:
             headless=not args.headed,
             upstream_proxy=args.burp,
             coverage=CoverageConfig(max_rounds=4, probe_ghost_get=args.probe_ghosts),
+            weaver=weaver,
             roles=[
                 RoleConfig(label="admin", privilege_rank=0, login=_login(base_url, "admin@lab.local", "admin123")),
                 RoleConfig(label="customer", privilege_rank=1,
@@ -59,20 +75,9 @@ def main() -> None:
             budget=BudgetConfig(max_time_seconds=90, max_states=40, max_actions=120, max_depth=4,
                                 baseline_polling_seconds=1.5, action_settle_ms=300),
         )
-        report, excel_path, _ = asyncio.run(run_full_scan(cfg, no_llm=True))
-
-        tbl = Table(title="Độ phủ theo role")
-        for col in ("Role", "API live", "Bản đồ đã phủ", "Route mở/phát hiện", "Vòng (API mới)", "Lý do dừng"):
-            tbl.add_column(col)
-        for run in report.role_runs:
-            c = run.coverage
-            if c is None:
-                continue
-            rounds = ", ".join(f"v{r.round_index}:+{r.new_endpoints}" for r in c.rounds)
-            tbl.add_row(run.role_label, str(c.live_endpoints),
-                        f"{c.map_endpoints_reached}/{c.map_endpoints} ({c.map_coverage_pct}%)",
-                        f"{c.routes_visited}/{c.routes_discovered}", rounds, c.stop_reason)
-        console.print(tbl)
+        report, excel_path, _ = asyncio.run(run_full_scan(cfg, no_llm=not weaver.enabled))
+        console.print()
+        print_run_summary(report, excel_path)
 
         # Server-side proof: tags that actually arrived at the target match the logged-in session
         authed = [r for r in lab_state.seen_api_requests if r[2]]
@@ -82,9 +87,10 @@ def main() -> None:
             f"[bold]Phía server[/bold] nhận {len(authed)} API request có phiên đăng nhập, theo tag: {dict(per_role)}; "
             f"tag lệch phiên: [{'green' if not bad else 'red'}]{len(bad)}[/]"
         )
-        console.print(f"Excel: {Path(excel_path).resolve()}  (sheet 'Coverage' và 'Tag audit')")
     finally:
         server.shutdown()
+        if gw is not None:
+            gw.shutdown()
 
 
 if __name__ == "__main__":

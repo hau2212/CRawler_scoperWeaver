@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import re
 from enum import Enum
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import yaml
@@ -110,6 +112,11 @@ class WeaverConfig(BaseModel):
     circuit_breaker_threshold: int = Field(default=3, ge=1, le=20)
     cache_path: str = "./output/llm_cache.json"
     sync_on_finish: bool = False
+    # "after": algorithm crawls first with NO LLM, then Weaver revisits only the flagged spots (default)
+    # "inline": LLM slots are consulted during the crawl itself (legacy behaviour)
+    phase: str = Field(default="after", pattern="^(after|inline)$")
+    phase_time_seconds: int = Field(default=120, ge=10, le=3600)
+    phase_max_actions: int = Field(default=60, ge=1, le=2000)
 
 
 class CrawlerConfig(BaseModel):
@@ -217,11 +224,38 @@ class CrawlerConfig(BaseModel):
             return False
 
 
-def load_config(path: str | Path) -> CrawlerConfig:
+ENV_REF_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
+
+
+def expand_env_refs(value: Any, missing: Optional[List[str]] = None) -> Any:
+    """Replace `${VAR}` inside every string with the environment value (secrets stay out of the YAML file)."""
+    if isinstance(value, dict):
+        return {k: expand_env_refs(v, missing) for k, v in value.items()}
+    if isinstance(value, list):
+        return [expand_env_refs(v, missing) for v in value]
+    if isinstance(value, str):
+        def _sub(m: "re.Match[str]") -> str:
+            name = m.group(1)
+            if name not in os.environ:
+                if missing is not None:
+                    missing.append(name)
+                return m.group(0)
+            return os.environ[name]
+        return ENV_REF_RE.sub(_sub, value)
+    return value
+
+
+def load_config(path: str | Path, expand_env: bool = True) -> CrawlerConfig:
     config_path = Path(path)
     if not config_path.exists():
         raise FileNotFoundError(f"Config file not found: {config_path}")
     raw = yaml.safe_load(config_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Config file must contain a YAML mapping: {config_path}")
+    if expand_env:
+        missing: List[str] = []
+        raw = expand_env_refs(raw, missing)
+        if missing:
+            names = ", ".join(sorted(set(missing)))
+            raise ValueError(f"Thiếu biến môi trường: {names} (được tham chiếu dạng ${{VAR}} trong {config_path})")
     return CrawlerConfig.model_validate(raw)

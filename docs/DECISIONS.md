@@ -21,6 +21,15 @@ Mỗi quyết định ảnh hưởng nhiều người ghi một mục. Không s�
   gọi thử GET chỉ có trong bản đồ. Dừng khi `coverage.stable_rounds` vòng liên tiếp không có API mới, hết seed, hoặc hết ngân sách.
 - Gọi thử GET (`coverage.probe_ghost_get`) **mặc định tắt** — chờ mentor xác nhận được phép trên target thật.
 
+## D-004 — Pipeline 2 pha: thuật toán trước, Weaver (AI) sau; wizard `mythcrawl init`
+- **Quyết định**: `weaver.phase: after` (mặc định). Pha 1 chạy hoàn toàn không LLM (`WeaverBridge.paused`), và
+  đánh dấu chỗ cần AI (`TraversalEngine.ai_targets`): form không sinh request mới / request ghi; nút UNKNOWN bị bỏ qua.
+  Pha 2 bật Weaver và chỉ thử lại các chỗ đó, có ngân sách riêng. `phase: inline` giữ hành vi cũ.
+- Demo không cần LLM key: `mythcrawl weaver-mock` cùng hợp đồng HTTP với `weaver_gateway/app.py` (luật đơn giản,
+  trả `"mock": true`) — không được trình bày nó là AI.
+- Cấu hình: wizard `mythcrawl init` ↔ YAML là một. Mật khẩu mặc định lưu dạng `${MC_PASS_<ROLE>}`, `load_config`
+  thay từ biến môi trường và báo lỗi rõ nếu thiếu.
+
 ## Câu hỏi mở (chờ mentor)
 1. Quy trình hiện tại gắn header bằng cách nào, danh sách header đầy đủ?
 2. Bản fork ARTEX nào, có tài liệu viết skill không?

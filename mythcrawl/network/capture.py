@@ -108,6 +108,7 @@ class NetworkCaptureManager:
         self.config = config
         self.tag_headers: Dict[str, str] = dict(tag_headers or {})
         self.crawl_round: int = 1
+        self.phase: str = "algorithm"
         # id(Request) -> (applied tags, session fingerprint), filled by the route guard
         self._route_meta: Dict[int, Tuple[Dict[str, str], str]] = {}
         self.role_label = role_label
@@ -386,6 +387,7 @@ class NetworkCaptureManager:
             form_data_summary=form_summary,
             screenshot_path=shot_path,
             crawl_round=self.crawl_round,
+            phase=self.phase,
         )
         meta = self._route_meta.get(id(req))
         if meta is not None:
