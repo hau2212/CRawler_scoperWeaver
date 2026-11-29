@@ -23,8 +23,12 @@ from mythcrawl.models import ElementInfo
 from mythcrawl.sensor import load_dom_sensor_script
 
 # Layer-1 driver-level logout guard (A1) — never click logout under any write_mode
+# Boundaries include URL punctuation so hrefs like /Account/Logout.aspx, Default.aspx?act=logout, /DangXuat match.
 LOGOUT_PATTERN = re.compile(
-    r"(^|[\s\-_/])(logout|log[\s\-_]?out|sign[\s\-_]?out|đăng[\s\-_]?xuất|thoát[\s\-_]?tài[\s\-_]?khoản)($|[\s\-_/])",
+    r"(^|[\s\-_/.?&=#'\"(])("
+    r"logout|log[\s\-_]?out|log[\s\-_]?off|sign[\s\-_]?out|sign[\s\-_]?off|"
+    r"đăng[\s\-_]?xuất|dang[\s\-_]?xuat|thoát[\s\-_]?tài[\s\-_]?khoản|thoat[\s\-_]?tai[\s\-_]?khoan"
+    r")($|[\s\-_/.?&=#'\")])",
     re.IGNORECASE,
 )
 
