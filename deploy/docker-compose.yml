@@ -48,6 +48,9 @@ services:
       - "${SCOPEWEAVER_PORT:-8787}:8787"
     volumes:
       - swdata:/app/data
+      # Skills live in /app/skills; without a volume a skill pushed by bootstrap vanishes when the container is
+      # recreated. A new named volume is pre-filled with the image's built-in skills on first use.
+      - swskills:/app/skills
     restart: unless-stopped
 
   # Hands of the agent: MCP server (:8765, internal) + one tagged egress port per role (8081...) → Burp
@@ -84,6 +87,8 @@ services:
     <<: *mythcrawl
     command: ["mythcrawl", "sw-bootstrap"]
     restart: "no"
+    volumes:
+      - ./config:/config:ro     # target hosts → rule blocking Bash/curl to the target outside the role ports
     healthcheck:
       disable: true
     environment:
@@ -114,3 +119,4 @@ services:
 volumes:
   pgdata:
   swdata:
+  swskills:

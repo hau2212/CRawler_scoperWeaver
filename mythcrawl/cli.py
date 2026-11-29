@@ -576,9 +576,19 @@ def sw_bootstrap_cmd(
     if len(password) < 8:
         console.print("[red]Đặt SCOPEWEAVER_ADMIN_PASSWORD (≥ 8 ký tự) trong .env[/red]")
         raise typer.Exit(code=2)
+    target_hosts: List[str] = []
+    cfg_path = Path(os.environ.get("MYTHCRAWL_CONFIG", "/config/config.yaml"))
+    if cfg_path.exists():
+        try:
+            from urllib.parse import urlparse as _up
+
+            _cfg = load_config(cfg_path, expand_env=False)
+            target_hosts = [_up(_cfg.target_url).hostname or ""] + [h.split(":")[0] for h in _cfg.scope_hosts]
+        except Exception as exc:  # config problems are reported by `mythcrawl doctor`
+            console.print(f"[yellow]! Không đọc được {cfg_path}: {exc}[/yellow]")
     try:
         res = bootstrap(scopeweaver_url, password, mcp_url, os.environ.get("MYTHCRAWL_MCP_TOKEN", ""),
-                        burp_mcp_url or None, global_proxy, wait)
+                        burp_mcp_url or None, global_proxy, wait, target_hosts=target_hosts)
     except Exception as exc:
         console.print(f"[red]✗ Bootstrap lỗi:[/red] {exc}")
         raise typer.Exit(code=1)

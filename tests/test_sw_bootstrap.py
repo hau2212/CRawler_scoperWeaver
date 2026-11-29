@@ -124,13 +124,27 @@ def test_bootstrap_registers_everything_and_is_idempotent() -> None:
         for run in range(2):
             res = bootstrap(url, "admin-pass-123", "http://mythcrawl:8765/mcp", "tok",
                             burp_mcp_url="http://burp-bridge:9877/mcp", global_proxy="http://host.docker.internal:8080",
-                            wait_seconds=5)
+                            wait_seconds=5, target_hosts=["host.docker.internal", "api.example.com"])
             assert res.ok, res.warnings
         assert sorted(m["name"] for m in st["mcp"]) == ["burp", "mythcrawl"]            # no duplicates on re-run
         mc = next(m for m in st["mcp"] if m["name"] == "mythcrawl")
         assert mc["env"] == {"Authorization": "Bearer tok"} and mc["url"].endswith("/mcp")
         names = {r["name"]: r for r in st["rules"]}
-        assert len(st["rules"]) == 2
+        assert len(st["rules"]) == 3
+        block = next(r for r in names.values() if r["match_target"] == "tool_input")
+        import re as _re
+        rx = _re.compile(block["pattern"])
+        # the exact bypass the GLM agent tried
+        assert rx.search("mkdir -p /app/data/x && curl -s -m 15 http://host.docker.internal:3000 | head -60")
+        assert rx.search("python3 -c \"import requests; requests.get('https://api.example.com/v1/users')\"")
+        # MythCrawl's own tools and the Skill call must still pass
+        assert not rx.search('{"role": "admin", "url": "http://host.docker.internal:3000/#/home"}')
+        assert not rx.search('{"name": "crawl-api-roles", "args": "crawl http://host.docker.internal:3000 for admin"}')
+        assert not rx.search("curl -s https://pypi.org/simple/")
+        assert rx.search("node -e \"fetch('http://host.docker.internal:3000/api/x')\"")
+        # plain English in a Skill call must not be blocked
+        assert not rx.search('{"name": "crawl-api-roles", "args": "follow API requests and fetch data from '
+                             'http://host.docker.internal:3000 for each role"}')
         ask = next(r for r in names.values() if r["action"] == "ask")
         assert ask["pattern"] == "send_held_request" and ask["timeout_action"] == "deny"
         deny = next(r for r in names.values() if r["action"] == "deny")

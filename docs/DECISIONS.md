@@ -57,6 +57,12 @@ Mỗi quyết định ảnh hưởng nhiều người ghi một mục. Không s�
   tool của agent; khóa mạng thật cần firewall (chưa làm). README ScopeWeaver ghi chỉ dùng cho nghiên cứu/lab — hỏi
   mentor trước khi dùng trên hệ thống thật.
 
+## D-007 — Skill bền vững + chặn Bash/curl tới target
+- Lần chạy thật đầu tiên: skill do bootstrap tạo nằm trong `/app/skills` của container (không có volume) → mất khi
+  container scopeweaver bị tạo lại; agent GLM báo "skill doesn't exist", tự chuyển sang `api-recon` và gọi `curl`
+  thẳng vào target (request không có tag). Sửa: named volume `swskills:/app/skills`; bootstrap đọc target/scope từ
+  config và tạo rule `deny` (tool_input regex: lệnh/ code HTTP client + host target). Đã kiểm trên ScopeWeaver thật.
+
 ## Câu hỏi mở (chờ mentor)
 1. Quy trình hiện tại gắn header bằng cách nào, danh sách header đầy đủ?
 2. Bản fork ARTEX nào, có tài liệu viết skill không?

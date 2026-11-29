@@ -41,6 +41,35 @@ RULES = [
 ]
 
 
+# Command / code forms only (not plain English words like "requests"), so a Skill call's free-text args never match
+HTTP_CLIENT_WORDS = (r"\bcurl\b|\bwget\b|\bhttpie\b|\bncat\b|\bnmap\b|\bffuf\b|\bgobuster\b|playwright-cli|"
+                     r"requests\.(get|post|put|patch|delete|head|request|session)\b|httpx\.|aiohttp|urllib\.request|"
+                     r"axios[.(]|fetch\(")
+
+
+def bypass_rule(hosts: List[str]) -> Optional[Dict[str, Any]]:
+    """Deny shell/script HTTP clients that target the crawl target directly (they bypass the role ports → no tags).
+
+    Matches on tool_input, so it only fires when an HTTP client word AND a target host appear in the same call;
+    MythCrawl's own MCP tools (JSON args, no client words) are unaffected.
+    """
+    import re
+
+    clean = sorted({h.split("://")[-1].split("/")[0].lower() for h in hosts if h})
+    if not clean:
+        return None
+    alt = "|".join(re.escape(h) for h in clean)
+    return {
+        "name": "MythCrawl · chặn Bash/curl tới target (bỏ qua cổng role)",
+        "match_target": "tool_input", "match_type": "regex",
+        "pattern": rf"(?i)({HTTP_CLIENT_WORDS})[^\n]{{0,600}}({alt})",
+        "action": "deny",
+        "message": "Không gửi request tới target bằng Bash/script: request sẽ không có tag role. Dùng skill "
+                   "crawl-api-roles với tool mcp__mythcrawl__* (http_request / navigate / click ...).",
+        "priority": 110, "enabled": True, "timeout_enabled": False, "timeout_seconds": 0, "timeout_action": "deny",
+    }
+
+
 @dataclass
 class BootstrapResult:
     steps: List[str] = field(default_factory=list)
@@ -187,6 +216,7 @@ def bootstrap(
     burp_mcp_url: Optional[str] = None,
     global_proxy: Optional[str] = None,
     wait_seconds: float = 240,
+    target_hosts: Optional[List[str]] = None,
 ) -> BootstrapResult:
     res = BootstrapResult()
     sw = ScopeWeaverAdmin(scopeweaver_url, admin_password)
@@ -207,7 +237,13 @@ def bootstrap(
             res.warnings.append("Chưa đọc được tool của Burp MCP — bật Burp + extension MCP rồi bấm Refresh ở "
                                 "System → MCP (hoặc chạy lại bootstrap).")
 
-    for rule in RULES:
+    rules = list(RULES)
+    extra = bypass_rule(target_hosts or [])
+    if extra:
+        rules.append(extra)
+    else:
+        res.warnings.append("Không đọc được target từ config → chưa tạo rule chặn Bash/curl tới target.")
+    for rule in rules:
         res.steps.append(f"Interception rule '{rule['name']}': {sw.upsert_rule(rule)}")
 
     if global_proxy is not None:
