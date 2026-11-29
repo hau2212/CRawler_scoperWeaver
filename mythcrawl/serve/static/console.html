@@ -223,7 +223,8 @@ async function testLogin() {
   try { const r = await api("/ui/api/test-login", { method: "POST", body: "{}" });
     $("testBox").hidden = false;
     $("testRes").innerHTML = (r.roles || []).map(x => `<tr><td><b>${esc(x.role)}</b><br><span class="muted">cổng ${x.egress_port}</span></td>
-      <td class="${x.authenticated ? "ok" : "bad"}">${x.authenticated ? "✓" : "✗"} ${esc(x.message)}</td></tr>`).join("");
+      <td class="${x.authenticated ? "ok" : "bad"}">${x.authenticated ? "✓" : "✗"} ${esc(x.message)}
+      ${x.screenshot ? `<br><a href="/ui/api/shot/${x.screenshot}" target="_blank">Xem ảnh màn hình lúc thất bại</a>` : ""}</td></tr>`).join("");
     refreshStatus(); }
   catch (e) { toast("✗ " + e.message, 8000); } finally { $("btnTest").disabled = false; $("btnTest").textContent = "Thử đăng nhập các role"; }
 }

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -98,6 +99,12 @@ class CrawlSession:
         self._held_seq = itertools.count(1)
         self.lock = asyncio.Lock()
         self.started_at = ""
+        self.sessions_dir = workdir / "sessions"
+
+    def forget_saved_sessions(self) -> None:
+        """Drop saved browser sessions (credentials may have changed)."""
+        for f in self.sessions_dir.glob("*_state.json"):
+            f.unlink(missing_ok=True)
 
     # ------------------------------------------------------------------ helpers
 
@@ -198,7 +205,8 @@ class CrawlSession:
     # ------------------------------------------------------------------ lifecycle
 
     async def start(self, target_url: Optional[str] = None, roles: Optional[List[str]] = None,
-                    extra_scope_hosts: Optional[List[str]] = None, restart: bool = False) -> Dict[str, Any]:
+                    extra_scope_hosts: Optional[List[str]] = None, restart: bool = False,
+                    fresh_login: bool = False) -> Dict[str, Any]:
         async with self.lock:
             # Several agents/workers may call start_session: reuse a compatible running session instead of
             # tearing down browsers another worker is using.
@@ -233,6 +241,10 @@ class CrawlSession:
             self._egress_map = EgressMap(scope_hosts=list(cfg.scope_hosts))
             for idx, role in enumerate(selected):
                 port = self.port_base + idx
+                if not role.manual_login:
+                    # saved sessions live with this server's data, one file per role
+                    safe = re.sub(r"[^a-z0-9_-]", "_", role.label.lower())
+                    role.storage_state_path = str(self.sessions_dir / f"{safe}_state.json")
                 self.roles[role.label] = RoleHandle(role=role, port=port)
                 self._egress_map.ports[port] = RoleEgress(
                     role=role.label, tags=cfg.tag_headers_for_role(role), headers=dict(role.extra_headers),
@@ -255,7 +267,9 @@ class CrawlSession:
                     tag_headers=cfg.tag_headers_for_role(h.role), auth_headers=h.role.extra_headers,
                     on_held=lambda rec, _l=label: self._on_held(_l, rec),
                 )
-                h.context, h.page = await self.driver.create_role_context(h.role, load_existing_state=True)
+                h.context, h.page = await self.driver.create_role_context(h.role, load_existing_state=not fresh_login)
+                if fresh_login and h.role.storage_state_path and not h.role.manual_login:
+                    Path(h.role.storage_state_path).unlink(missing_ok=True)  # really test the credentials
                 await h.capture.attach(h.context, h.page)
                 h.state_mgr = StateManager(self.driver, h.role, cfg.target_url)
                 try:
@@ -263,7 +277,9 @@ class CrawlSession:
                 except Exception as exc:  # one broken role must not abort the whole session
                     h.auth_ok, h.auth_message = False, f"{type(exc).__name__}: {str(exc).splitlines()[0][:240]}"
                 await self._refresh_egress_cookies(h)
+                shot = self.driver.last_login_screenshot.get(label, "")
                 result.append({"role": label, "authenticated": h.auth_ok, "message": h.auth_message,
+                               "screenshot": f"{run_dir.name}/{Path(shot).name}" if shot and not h.auth_ok else "",
                                "egress_port": h.port, "tags": cfg.tag_headers_for_role(h.role),
                                "auth_method": h.role.auth_method()})
             self.started_at = utc_now_iso()
@@ -288,8 +304,15 @@ class CrawlSession:
         finally:
             h.capture.allow_real_writes_for_login = False
         if not ok:
-            return False, (f"login failed at {h.page.url} — the page loaded but the login did not succeed "
-                           "(check username/password, login_url and the CSS selectors)")
+            detail = self.driver.last_login_error.get(role.label, f"login failed at {h.page.url}")
+            login_reqs = [f"{r.method} {r.path_template} → {r.status_code if r.status_code is not None else '…'}"
+                          for r in h.capture.records if r.source_element_signature == "login_flow"
+                          and r.method not in ("GET",) and r.trigger_type != TriggerType.BACKGROUND_POLLING][-4:]
+            if login_reqs:
+                detail += "; request đăng nhập: " + ", ".join(login_reqs)
+            else:
+                detail += "; KHÔNG có request đăng nhập nào được gửi (nút chưa kích hoạt submit / bị chặn bởi JS)"
+            return False, detail
         if role.session_check_url:
             res = await self._fetch(h, "GET", self._abs(role.session_check_url), {}, "")
             if not 200 <= res["status"] < 300:

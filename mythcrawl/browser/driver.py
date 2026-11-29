@@ -47,6 +47,10 @@ class BrowserDriver:
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
         self._sensor_script = load_dom_sensor_script()
+        # Diagnostics for the last failed login per role (shown to the user / agent)
+        self.last_login_error: dict[str, str] = {}
+        self.last_login_screenshot: dict[str, str] = {}
+        self.last_dialog: dict[str, str] = {}
 
     async def start(self) -> None:
         self._playwright = await async_playwright().start()
@@ -178,6 +182,7 @@ class BrowserDriver:
                 dialog_type=dialog.type,
                 message=dialog.message[:200],
             )
+            self.last_dialog[role_label] = dialog.message[:300]
             await dialog.dismiss()
         except Exception:
             pass
@@ -216,6 +221,9 @@ class BrowserDriver:
             return True
         login_url = login.login_url or self.config.target_url
         self.logger.log("login_started", role=role.label, login_url=login_url)
+        self.last_login_error.pop(role.label, None)
+        self.last_login_screenshot.pop(role.label, None)
+        self.last_dialog.pop(role.label, None)
         await self.navigate_safely(page, login_url)
 
         for sel in login.pre_click_selectors:
@@ -227,31 +235,79 @@ class BrowserDriver:
             except Exception:
                 pass
 
+        user_loc = page.locator(login.username_selector).first
+        pass_loc = page.locator(login.password_selector).first
+        submit_loc = page.locator(login.submit_selector).first
+        step = "ô username"
         try:
-            user_loc = page.locator(login.username_selector).first
-            pass_loc = page.locator(login.password_selector).first
-            submit_loc = page.locator(login.submit_selector).first
-
-            await user_loc.wait_for(state="visible", timeout=8000)
+            await user_loc.wait_for(state="visible", timeout=10000)
             if login.username is not None:
                 await user_loc.fill(login.username)
+            step = "ô mật khẩu"
             if login.password is not None:
+                await pass_loc.wait_for(state="visible", timeout=5000)
                 await pass_loc.fill(login.password)
+            step = "nút đăng nhập"
+            await submit_loc.wait_for(state="visible", timeout=5000)
             await submit_loc.click()
             await self.wait_settled(page, settle_ms=800)
         except Exception as exc:
-            self.logger.log("login_failed", role=role.label, level="error", error=str(exc))
+            selector = {"ô username": login.username_selector, "ô mật khẩu": login.password_selector,
+                        "nút đăng nhập": login.submit_selector}[step]
+            await self._login_failure(page, role, f"không thấy {step} (selector `{selector}`) trên {page.url}")
+            self.logger.log("login_failed", role=role.label, level="error", error=str(exc)[:300])
             return False
 
-        # Wait briefly for post-login transition
-        for _ in range(10):
+        # Wait for the post-login transition (slow portals / proxy chains)
+        waited = 0
+        while waited <= login.wait_after_submit_ms:
             if await self.is_logged_in(context, page, login):
                 self.logger.log("login_succeeded", role=role.label, url=page.url)
                 return True
-            await page.wait_for_timeout(300)
+            await page.wait_for_timeout(500)
+            waited += 500
 
+        marker = login.success_marker_selector or login.success_cookie_name or login.success_storage_key or (
+            f"URL không còn chứa '{login.success_url_not_contains}'")
+        await self._login_failure(
+            page, role, f"đã bấm đăng nhập, sau {login.wait_after_submit_ms // 1000}s vẫn chưa thấy dấu hiệu "
+                        f"đăng nhập ({marker}); đang ở {page.url}")
         self.logger.log("login_marker_missing", role=role.label, level="warning", url=page.url)
         return False
+
+    async def _login_failure(self, page: Page, role: RoleConfig, reason: str) -> None:
+        """Collect what a human would look at: on-page error text, native dialog, screenshot."""
+        parts = [reason]
+        try:
+            text = await page.evaluate(
+                r"""() => {
+                    const sel = ['.modal.in', '.modal.show', '.modal[style*="block"]', '[role=alert]', '.alert',
+                                 '.validation-summary-errors', '.field-validation-error', '.error', '.text-danger',
+                                 '[class*=error]', '[class*=message]', '[id*=Message]', '[id*=Error]', '[id*=lbl]'];
+                    const seen = new Set(), out = [];
+                    for (const s of sel) for (const el of document.querySelectorAll(s)) {
+                        const r = el.getBoundingClientRect();
+                        if (!r.width || !r.height) continue;
+                        const t = (el.innerText || '').trim().replace(/\s+/g, ' ');
+                        if (t && t.length < 300 && !seen.has(t)) { seen.add(t); out.push(t); }
+                    }
+                    return out.slice(0, 3).join(' | ');
+                }"""
+            )
+            if text:
+                parts.append(f"trang báo: \"{text[:300]}\"")
+        except Exception:
+            pass
+        if self.last_dialog.get(role.label):
+            parts.append(f"hộp thoại: \"{self.last_dialog[role.label][:200]}\"")
+        try:
+            out = Path(self.config.output_dir) / f"login_fail_{role.label}.png"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            await page.screenshot(path=str(out), full_page=False)
+            self.last_login_screenshot[role.label] = str(out)
+        except Exception:
+            pass
+        self.last_login_error[role.label] = "; ".join(parts)
 
     async def is_logged_in(self, context: BrowserContext, page: Page, login: LoginConfig) -> bool:
         # 1. Check DOM marker if specified

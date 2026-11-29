@@ -37,6 +37,8 @@ class LoginConfig(BaseModel):
     success_url_not_contains: Optional[str] = "login"
     extra_headers: Dict[str, str] = Field(default_factory=dict)
     pre_click_selectors: List[str] = Field(default_factory=list)
+    # How long to wait after clicking submit for the logged-in marker (slow portals / proxy chains)
+    wait_after_submit_ms: int = Field(default=12000, ge=1000, le=120000)
 
 
 class RoleConfig(BaseModel):

@@ -297,6 +297,7 @@ def build_console_routes(session, store: ConsoleStore, password: str):
             await session.stop()
             warnings.append("Phiên crawl đang chạy đã được đóng để dùng cấu hình mới.")
         session.base_config = cfg
+        session.forget_saved_sessions()
         warnings += await asyncio.to_thread(_refresh_scopeweaver_rule, cfg)
         return JSONResponse({"ok": True, "warnings": warnings, "form": store.form()})
 
@@ -306,7 +307,7 @@ def build_console_routes(session, store: ConsoleStore, password: str):
         if session.base_config is None:
             return JSONResponse({"error": "Chưa có cấu hình"}, status_code=400)
         try:
-            res = await session.start(restart=True)
+            res = await session.start(restart=True, fresh_login=True)
         except Exception as exc:
             return JSONResponse({"error": f"{type(exc).__name__}: {exc}"}, status_code=500)
         return JSONResponse(res)
@@ -319,6 +320,17 @@ def build_console_routes(session, store: ConsoleStore, password: str):
             x = d / "mythcrawl_report.xlsx"
             runs.append({"run": d.name, "excel": x.exists()})
         return JSONResponse({"session": session.status(), "runs": runs})
+
+    async def screenshot(request: Request):
+        if not authed(request):
+            return deny()
+        run, name = request.path_params["run"], request.path_params["name"]
+        if not re.fullmatch(r"run-[0-9-]+", run) or not re.fullmatch(r"login_fail_[\w.-]+\.png", name):
+            return JSONResponse({"error": "bad path"}, status_code=400)
+        path = session.workdir / run / name
+        if not path.exists():
+            return JSONResponse({"error": "not found"}, status_code=404)
+        return FileResponse(path, media_type="image/png")
 
     async def excel(request: Request):
         if not authed(request):
@@ -340,6 +352,7 @@ def build_console_routes(session, store: ConsoleStore, password: str):
         Route("/ui/api/test-login", test_login, methods=["POST"]),
         Route("/ui/api/status", status, methods=["GET"]),
         Route("/ui/api/report/{run}", excel, methods=["GET"]),
+        Route("/ui/api/shot/{run}/{name}", screenshot, methods=["GET"]),
     ]
 
 

@@ -181,3 +181,29 @@ async def test_console_ui_in_a_real_browser(tmp_path: Path, monkeypatch) -> None
         proc.terminate()
         proc.wait(timeout=10)
         lab.shutdown()
+
+
+def test_failed_login_explains_why(tmp_path: Path, monkeypatch) -> None:
+    lab, _state, base = start_lab_server()
+    try:
+        c, session, store = _client(tmp_path, base, monkeypatch)
+        with c:
+            c.post("/ui/api/login", json={"password": PW})
+            form = c.get("/ui/api/config").json()["form"]
+            admin = form["roles"][0]
+            admin["password"] = {"value": "wrong-password", "ref": admin["password"]["ref"]}
+            form["roles"] = [admin, {**admin, "label": "badsel", "username_selector": "#nope",
+                                     "password": {"value": "x"}}]
+            assert c.put("/ui/api/config", json=form).status_code == 200
+            for r in session.base_config.roles:
+                r.login.wait_after_submit_ms = 2000
+            res = {x["role"]: x for x in c.post("/ui/api/test-login").json()["roles"]}
+            wrong = res["admin"]
+            assert not wrong["authenticated"]
+            assert "đã bấm đăng nhập" in wrong["message"] and "/api/auth/login → 401" in wrong["message"], wrong
+            assert wrong["screenshot"].endswith("login_fail_admin.png")
+            assert c.get(f"/ui/api/shot/{wrong['screenshot']}").headers["content-type"] == "image/png"
+            bad = res["badsel"]
+            assert "không thấy ô username" in bad["message"] and "#nope" in bad["message"], bad
+    finally:
+        lab.shutdown()
