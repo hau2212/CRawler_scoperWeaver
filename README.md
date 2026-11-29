@@ -8,7 +8,14 @@ Công cụ dòng lệnh (CLI) **Deterministic-First Hybrid Multi-Role Web API Cr
 Đọc **`CLAUDE.md`** trước tiên (Claude Code tự đọc file này). Bảng việc: `docs/tasks/`, kế hoạch: `docs/PLAN.md`,
 quyết định: `docs/DECISIONS.md`, bản đồ module: `docs/ARCHITECTURE.md`.
 
-## Bắt đầu nhanh: cấu hình từng bước
+## Bắt đầu nhanh
+**Hướng dẫn đầy đủ:** [`docs/HUONG_DAN.md`](docs/HUONG_DAN.md), hoặc gõ `mythcrawl guide` ngay trong terminal.
+
+```bash
+mythcrawl                             # menu interactive: tạo/sửa config, chạy, đăng nhập thủ công, demo, hướng dẫn
+```
+
+### Cấu hình từng bước
 ```bash
 mythcrawl init                        # hỏi lần lượt: domain → role/tài khoản → tag → Burp → độ phủ → Weaver (AI) → ngân sách
 mythcrawl init --from config.yaml     # mở file có sẵn để sửa
@@ -16,6 +23,15 @@ mythcrawl scan -c config.yaml         # chạy lại từ file (mật khẩu đ�
 ```
 Wizard và file YAML là hai cách nhìn của cùng một cấu hình: wizard ghi ra file, file chỉnh tay được, mở lại bằng `--from`.
 Trong wizard có thể thử đăng nhập từng tài khoản và kiểm tra kết nối Burp / Weaver ngay.
+
+### Đăng nhập SSO / MFA: bỏ qua bước đăng nhập
+Mỗi role chọn một cách xác thực trong wizard:
+- `matkhau`: tool tự điền form;
+- `token`: dán `Authorization: Bearer <JWT>`, cookie phiên hoặc token localStorage, và tool crawl luôn;
+- `thucong`: `mythcrawl login -c config.yaml --role admin` mở trình duyệt để bạn tự đăng nhập, tool lưu phiên lại;
+- `khong`: không đăng nhập.
+
+Khai `session_check_url` (ví dụ `/api/me`) để tool dừng role và báo rõ khi token sai hoặc hết hạn.
 
 ### Quy trình 2 pha: thuật toán trước, Weaver (AI) sau
 1. **Thuật toán** crawl toàn bộ (không gọi LLM): click, điền form tự sinh, vòng lặp độ phủ.

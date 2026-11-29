@@ -18,12 +18,12 @@ WIZARD_ANSWERS = [
     "api.example.com",             # extra scope hosts
     "2",                           # number of roles
     # role 1
-    "admin", "y", "admin@example.com", "S3cret!", None,  # label, needs login, user, password, login url (default)
+    "admin", "matkhau", "admin@example.com", "S3cret!", None,  # label, auth method, user, password, login url
     "y", "#email", "#password", "#loginButton", "[data-testid='user-menu']",  # custom selectors + marker
     "y",                           # store password in env var
     "X-Ticket: PA-1",              # per-role tags
     # role 2
-    "customer", "y", "cus@example.com", "pw2", None, "n", "n", "",
+    "customer", "matkhau", "cus@example.com", "pw2", None, "n", "n", "",
     # tags
     None, None, "X-Pentest-Team: red; X-Project: PA-2026",
     # burp
@@ -126,3 +126,48 @@ async def test_algorithm_first_then_weaver_finds_validated_form(tmp_path: Path) 
     finally:
         gw.shutdown()
         lab.shutdown()
+
+
+def test_wizard_token_mode_keeps_secrets_out_of_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = [
+        "https://app.example.com", "", "2",
+        # role 1: SSO -> paste a JWT header + cookie, check URL, secrets in env vars
+        "admin", "token", "admin@corp", "Authorization: Bearer eyJhbGciOi.TEST", "SESSION=abc123",
+        "access_token=eyJ.LS", "/api/me", "y", "",
+        # role 2: manual browser login (SSO/MFA)
+        "staff", "thucong", "staff@corp", "/api/me", "",
+        None, None, "", "", None, None, "n", "n", "nhanh", str(tmp_path / "out"),
+        "n",   # don't open the browser now (manual login prompt)
+    ]
+    asker = ScriptedAsker(answers)
+    file_cfg, runtime_cfg, env_vars = run_wizard(asker=asker, manual_login=lambda cfg, lbl: True)
+    admin_f, staff_f = file_cfg.ordered_roles()
+    admin_r = runtime_cfg.ordered_roles()[0]
+    assert admin_f.auth_method() == "session" and staff_f.auth_method() == "manual"
+    assert admin_f.extra_headers == {"Authorization": "${MC_TOKEN_ADMIN_AUTHORIZATION}"}
+    assert admin_r.extra_headers == {"Authorization": "Bearer eyJhbGciOi.TEST"}
+    assert admin_r.cookies == [{"name": "SESSION", "value": "abc123"}]
+    assert admin_r.local_storage == {"access_token": "eyJ.LS"}
+    assert admin_f.session_check_url == "/api/me" and staff_f.manual_login
+    assert file_cfg.tag_headers_for_role(admin_f)["X-Account-Tag"] == "admin@corp"
+
+    path = save_config_yaml(file_cfg, tmp_path / "c.yaml", env_vars)
+    text = path.read_text(encoding="utf-8")
+    for secret in ("eyJhbGciOi.TEST", "abc123", "eyJ.LS"):
+        assert secret not in text
+    for k, v in env_vars.items():
+        monkeypatch.setenv(k, v)
+    loaded = load_config(path)
+    assert loaded.ordered_roles()[0].extra_headers == admin_r.extra_headers
+    assert loaded.ordered_roles()[0].cookies == admin_r.cookies
+    assert loaded.ordered_roles()[1].manual_login is True
+
+
+def test_interactive_menu_dispatch() -> None:
+    from mythcrawl.guide import guide_markdown, interactive_menu
+
+    called = []
+    answers = iter(["1", "0"])
+    interactive_menu({"1": ("demo", lambda: called.append(1))}, ask=lambda *a, **k: next(answers))
+    assert called == [1]
+    assert "Cách xác thực" in guide_markdown()

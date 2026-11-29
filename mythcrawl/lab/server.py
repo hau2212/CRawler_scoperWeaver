@@ -380,6 +380,11 @@ def start_lab_server() -> Tuple[ThreadingHTTPServer, LabState, str]:
             return
 
         def _role_from_cookie(self) -> str:
+            # Token auth (stands in for a JWT obtained via SSO): "Authorization: Bearer lab-<role>-token"
+            auth = self.headers.get("Authorization", "")
+            if auth.startswith("Bearer "):
+                token = auth[7:].strip()
+                return {"lab-admin-token": "admin", "lab-customer-token": "customer"}.get(token, "")
             cookie = self.headers.get("Cookie", "")
             for part in cookie.split(";"):
                 if "=" in part:

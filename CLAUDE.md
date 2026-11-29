@@ -33,7 +33,8 @@ API + request mẫu của từng role, **mọi request đều mang tag đúng**,
 ## 4. Lệnh hay dùng
 ```bash
 pip install -e ".[dev]" && playwright install chromium   # cài
-pytest -q                                                 # toàn bộ test (~2-3 phút, có Playwright thật)
+mythcrawl                                                 # menu interactive (hướng dẫn: mythcrawl guide, docs/HUONG_DAN.md)
+pytest -q                                                 # toàn bộ test (~4-5 phút, có Playwright thật)
 python -m mythcrawl.lab.demo                              # demo end-to-end trên app lab (2 role)
 python -m mythcrawl.lab.demo --burp http://127.0.0.1:8080 # demo, đẩy traffic đã gắn tag vào Burp
 mythcrawl scan -c config.yaml --no-llm                    # chạy thật
@@ -42,7 +43,9 @@ mythcrawl scan -c config.yaml --no-llm                    # chạy thật
 ## 5. Nguyên tắc kỹ thuật không được phá
 - **Tag do hạ tầng gắn, không do AI/agent gắn**: `NetworkCaptureManager._handle_route` ghi đè header tag trên mọi
   request trong scope; `service_workers="block"` để không request nào đi vòng. Tag audit (sheet "Tag audit") phải PASS.
-- **Mật khẩu không đưa cho LLM**: đăng nhập bằng script (`BrowserDriver.perform_login`).
+- **Mật khẩu/token không đưa cho LLM**: đăng nhập bằng script (`BrowserDriver.perform_login`), hoặc header/cookie
+  phiên do route guard gắn (chỉ host trong scope), hoặc phiên lưu từ `mythcrawl login`.
+- Hướng dẫn người dùng nằm ở `mythcrawl/guide.py`; khi đổi tính năng, cập nhật ở đó rồi `mythcrawl guide --export docs/HUONG_DAN.md`.
 - **An toàn dữ liệu**: mặc định `write_mode: capture_only` (request ghi bị giữ lại, trả Virtual 200). Không bấm
   logout, không gọi thử API phá hủy.
 - **Độ phủ đo được**: mọi API trong bản đồ (JS/OpenAPI/route) chưa gọi tới phải xuất hiện trong sheet "Coverage"

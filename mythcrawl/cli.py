@@ -28,10 +28,108 @@ from mythcrawl.weaver.bridge import WeaverBridge, load_saved_credentials, save_s
 
 app = typer.Typer(
     name="mythcrawl",
-    help="Deterministic-first Hybrid Multi-Role Web API Crawler CLI with Human UI Action Trails.",
+    help=(
+        "MythCrawl — crawl API theo role cho pre-assessment (thuật toán trước, Weaver AI sau, mọi request gắn tag).\n\n"
+        "Gõ `mythcrawl` (không tham số) để mở menu interactive; `mythcrawl guide` để xem hướng dẫn."
+    ),
     add_completion=False,
+    invoke_without_command=True,
 )
 console = Console()
+
+
+@app.callback()
+def _main(ctx: typer.Context) -> None:
+    """Bare `mythcrawl` opens the interactive menu."""
+    if ctx.invoked_subcommand is None:
+        _run_menu()
+
+
+def _ask_existing_file(prompt: str, default: str = "config.yaml") -> Path:
+    from rich.prompt import Prompt
+
+    while True:
+        p = Path(Prompt.ask(prompt, default=default))
+        if p.exists():
+            return p
+        console.print(f"[red]Không thấy file {p}.[/red] Tạo mới bằng mục 1 (Tạo cấu hình mới).")
+
+
+def _scan_file(path: Path, no_llm: bool, burp: Optional[str] = None) -> None:
+    try:
+        cfg = load_config(path)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        return
+    if burp:
+        cfg.upstream_proxy = burp
+    from mythcrawl.wizard import print_config_summary
+
+    print_config_summary(cfg)
+    report, excel_path, _ = asyncio.run(run_full_scan(cfg, no_llm=no_llm or not cfg.weaver.enabled))
+    console.print("\n[bold green]Crawl xong![/bold green]")
+    print_run_summary(report, excel_path)
+
+
+def _run_menu() -> None:
+    from rich.prompt import Confirm, Prompt
+
+    from mythcrawl.guide import interactive_menu, print_guide
+
+    def new_cfg() -> None:
+        init_cmd(output=Path(Prompt.ask("Lưu vào file", default="config.yaml")), from_file=None, run=None, check=True)
+
+    def edit_cfg() -> None:
+        p = _ask_existing_file("File config cần sửa")
+        init_cmd(output=p, from_file=p, run=None, check=True)
+
+    def run_cfg() -> None:
+        p = _ask_existing_file("File config")
+        use_ai = Confirm.ask("Dùng Weaver (AI) cho pha 2 (nếu file đã bật Weaver)?", default=True)
+        burp = Prompt.ask("Proxy Burp (Enter = theo file)", default="") or None
+        _scan_file(p, no_llm=not use_ai, burp=burp)
+
+    def manual() -> None:
+        p = _ask_existing_file("File config")
+        cfg = load_config(p)
+        labels = [r.label for r in cfg.ordered_roles()]
+        login_cmd(config=p, role=Prompt.ask("Role", choices=labels, default=labels[0]))
+
+    def check() -> None:
+        from mythcrawl.wizard import check_logins_live
+
+        cfg = load_config(_ask_existing_file("File config"))
+        for lbl, (ok, msg) in check_logins_live(cfg).items():
+            console.print(f"  {'[green]✓' if ok else '[red]✗'} {lbl}[/]: {msg}")
+
+    def demo() -> None:
+        import sys
+
+        from mythcrawl.lab import demo as lab_demo
+
+        mode = Prompt.ask("Weaver cho demo", choices=["mock", "off"], default="mock")
+        argv, sys.argv = sys.argv, ["mythcrawl-demo", "--weaver", mode]
+        try:
+            lab_demo.main()
+        finally:
+            sys.argv = argv
+
+    def mock() -> None:
+        weaver_mock_cmd(port=int(Prompt.ask("Cổng", default="8088")), host="127.0.0.1")
+
+    def guide() -> None:
+        print_guide()
+
+    interactive_menu({
+        "1": ("Tạo cấu hình mới (từng bước) và chạy", new_cfg),
+        "2": ("Sửa cấu hình có sẵn", edit_cfg),
+        "3": ("Chạy crawl từ file config", run_cfg),
+        "4": ("Đăng nhập thủ công cho 1 role (SSO / MFA)", manual),
+        "5": ("Kiểm tra đăng nhập / phiên của các role", check),
+        "6": ("Chạy demo trên app lab có sẵn", demo),
+        "7": ("Bật Weaver mock (demo pha AI, không cần LLM key)", mock),
+        "8": ("Hướng dẫn sử dụng", guide),
+    })
 
 
 async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[ReconciliationReport, Path, Optional[str]]:
@@ -68,6 +166,7 @@ async def run_full_scan(config: CrawlerConfig, no_llm: bool = False) -> tuple[Re
                 output_jsonl=out_dir / f"api_capture_{role.label}.jsonl",
                 static_js_scanner=static_scanner,
                 tag_headers=config.tag_headers_for_role(role),
+                auth_headers=role.extra_headers,
             )
             context, page = await driver.create_role_context(role, load_existing_state=True)
             try:
@@ -349,7 +448,7 @@ def init_cmd(
       mythcrawl init --from config.yaml   # sửa file có sẵn
     """
     from mythcrawl.wizard import (
-        Asker, check_logins_live, check_weaver_live, run_wizard, save_config_yaml,
+        Asker, check_logins_live, check_weaver_live, manual_login_live, run_wizard, save_config_yaml,
     )
 
     base = load_config(from_file, expand_env=False) if from_file else None
@@ -361,6 +460,7 @@ def init_cmd(
         asker=Asker(),
         check_login=check_logins_live if check else None,
         check_weaver=check_weaver_live if check else None,
+        manual_login=manual_login_live,
     )
     if not typer.confirm(f"Lưu cấu hình vào {output}?", default=True):
         console.print("[yellow]Không lưu.[/yellow]")
@@ -381,6 +481,41 @@ def init_cmd(
     report, excel_path, _ = asyncio.run(run_full_scan(runtime_cfg, no_llm=no_llm))
     console.print("\n[bold green]Crawl xong![/bold green]")
     print_run_summary(report, excel_path)
+
+
+@app.command("login")
+def login_cmd(
+    config: Path = typer.Option(Path("config.yaml"), "--config", "-c", help="File config"),
+    role: str = typer.Option(..., "--role", "-r", help="Tên role cần đăng nhập thủ công"),
+) -> None:
+    """Đăng nhập thủ công (SSO / MFA / captcha): mở trình duyệt, bạn tự đăng nhập, tool lưu phiên để crawl."""
+    from mythcrawl.wizard import manual_login_live
+
+    try:
+        cfg = load_config(config)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(code=2)
+    if role not in {r.label for r in cfg.roles}:
+        console.print(f"[red]Không có role '{role}'.[/red] Có: {', '.join(r.label for r in cfg.roles)}")
+        raise typer.Exit(code=2)
+    if not manual_login_live(cfg, role):
+        raise typer.Exit(code=1)
+
+
+@app.command("guide")
+def guide_cmd(
+    section: Optional[str] = typer.Argument(None, help="Chỉ xem 1 mục, vd: xác thực, tag, weaver, lệnh"),
+    export: Optional[Path] = typer.Option(None, "--export", help="Ghi hướng dẫn ra file Markdown"),
+) -> None:
+    """Hướng dẫn sử dụng ngay trong terminal."""
+    from mythcrawl.guide import export_guide, print_guide
+
+    if export:
+        export_guide(export)
+        console.print(f"[green]✓ Đã ghi {export}[/green]")
+        return
+    print_guide(section)
 
 
 @app.command("weaver-mock")

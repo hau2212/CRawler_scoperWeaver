@@ -26,6 +26,8 @@ touches:          # file/module dự kiến sửa (để tránh hai người cù
 | T-11 | Tag audit đọc lại từ lịch sử Burp (qua Burp MCP / file export) | 4 | todo |
 | T-12 | Vòng độ phủ v2: dùng id thật đã thu (LiveIdPool) để gọi thử API có `{id}` | 3 | todo |
 | T-13 | Wizard `mythcrawl init` + pipeline 2 pha (thuật toán → Weaver) + weaver-mock | — | done |
+| T-15 | Role bỏ qua đăng nhập (header/cookie/localStorage, đăng nhập thủ công), menu interactive, hướng dẫn | — | done |
+| T-16 | Proxy gắn tag tự mở cổng riêng cho từng role (cho Burp Repeater / curl / script) | 1 | todo |
 | T-14 | Weaver pha 2 v2: AI gợi ý đường đi tới API còn thiếu trong Coverage (endpoint gateway mới) | 4 | todo |
 
 Thứ tự gợi ý khi nhiều người làm song song (không đụng file của nhau):

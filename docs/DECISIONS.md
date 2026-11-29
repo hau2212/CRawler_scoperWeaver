@@ -30,6 +30,14 @@ Mỗi quyết định ảnh hưởng nhiều người ghi một mục. Không s�
 - Cấu hình: wizard `mythcrawl init` ↔ YAML là một. Mật khẩu mặc định lưu dạng `${MC_PASS_<ROLE>}`, `load_config`
   thay từ biến môi trường và báo lỗi rõ nếu thiếu.
 
+## D-005 — Role bỏ qua đăng nhập (SSO/MFA), menu interactive
+- `roles[].extra_headers` (JWT/API key) do **route guard** gắn, chỉ cho host trong scope (trước đây là
+  `extra_http_headers` của context). Thêm `local_storage`/`session_storage` (seed trước khi app chạy, không ghi đè
+  key đã có), `session_check_url` (phải 2xx nếu không thì dừng role với lý do rõ), `manual_login` (`mythcrawl login`
+  mở trình duyệt thật, lưu storage_state; **không** cài scope guard lúc này vì IdP SSO ở host khác).
+- Giới hạn: token/phiên thủ công không tự gia hạn; storage_state không lưu sessionStorage.
+- `mythcrawl` không tham số → menu; `mythcrawl guide` = `docs/HUONG_DAN.md`.
+
 ## Câu hỏi mở (chờ mentor)
 1. Quy trình hiện tại gắn header bằng cách nào, danh sách header đầy đủ?
 2. Bản fork ARTEX nào, có tài liệu viết skill không?

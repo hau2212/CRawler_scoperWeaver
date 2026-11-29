@@ -159,6 +159,17 @@ class TraversalEngine:
                 trigger_type=TriggerType.SUBMIT,
             )
         )
+        if self.role.manual_login and not Path(self.role.storage_state_path or "").exists():
+            self.capture.allow_real_writes_for_login = False
+            self.stop_reason = "authentication_failed"
+            self.unexplored_notes.append(
+                f"Role '{self.role.label}' dùng đăng nhập thủ công nhưng chưa có phiên đã lưu — chạy "
+                f"`mythcrawl login -c <config> --role {self.role.label}` trước."
+            )
+            run_record.stop_reason = self.stop_reason
+            run_record.unexplored_notes = self.unexplored_notes
+            run_record.finished_at = utc_now_iso()
+            return run_record
         auth_ok = await self.driver.ensure_authenticated(context, page, self.role)
         self.capture.allow_real_writes_for_login = False
         if not auth_ok:
@@ -168,11 +179,25 @@ class TraversalEngine:
             run_record.finished_at = utc_now_iso()
             return run_record
 
+        # 1b. Skip-login roles (SSO / MFA): prove the supplied session works before crawling
+        if self.role.session_check_url:
+            ok, status = await self._check_session(page)
+            if not ok:
+                self.stop_reason = "authentication_failed"
+                msg = (f"Role '{self.role.label}': phiên/token không hợp lệ — {self.role.session_check_url} trả HTTP "
+                       f"{status}. Lấy token/cookie mới hoặc chạy `mythcrawl login` lại.")
+                self.unexplored_notes.append(msg)
+                self.logger.log("session_check_failed", role=self.role.label, status=status, level="error")
+                run_record.stop_reason = self.stop_reason
+                run_record.unexplored_notes = self.unexplored_notes
+                run_record.finished_at = utc_now_iso()
+                return run_record
+
         # 2. Optional passive OpenAPI seed probe on target host
         if self.static_js_scanner and self.config.enable_static_js_scan:
             await self.static_js_scanner.probe_openapi_seeds(
                 self.config.target_url,
-                headers=self.config.tag_headers_for_role(self.role),
+                headers={**self.role.extra_headers, **self.config.tag_headers_for_role(self.role)},
                 proxy=self.config.proxy_for_role(self.role),
             )
 
@@ -184,6 +209,13 @@ class TraversalEngine:
         # 4. Phase 2 — Weaver (AI) only on what the algorithm could not handle
         if self.config.weaver.enabled and self.config.weaver.phase == "after":
             await self.run_weaver_phase(context, page)
+
+        # A skip-login session cannot be renewed automatically: warn loudly if it looks expired
+        if self.role.login is None and self.capture.unauthorized_count >= 5:
+            self.unexplored_notes.append(
+                f"Role '{self.role.label}': gặp {self.capture.unauthorized_count} response 401 — token/phiên có thể đã "
+                "hết hạn giữa chừng; kết quả của role này có thể thiếu."
+            )
 
         # Finalize role run summary
         run_record.finished_at = utc_now_iso()
@@ -269,6 +301,22 @@ class TraversalEngine:
         if done:
             await self.driver.wait_settled(page, settle_ms=self.config.budget.action_settle_ms)
         return done
+
+    async def _check_session(self, page: Page) -> Tuple[bool, int]:
+        from urllib.parse import urljoin
+
+        url = urljoin(self.config.target_url.rstrip("/") + "/", self.role.session_check_url or "")
+        self.capture.set_action_context(
+            ActionAttributionContext(state_id="session_check", page_url=page.url, element_signature="session_check",
+                                     human_action_name="[Kiểm tra phiên đăng nhập]", trigger_type=TriggerType.PAGE_LOAD)
+        )
+        try:
+            status = int(await page.evaluate(
+                "(u) => fetch(u, {credentials: 'include'}).then(r => r.status).catch(() => 0)", url
+            ))
+        except Exception:
+            status = 0
+        return 200 <= status < 300, status
 
     # ------------------------------------------------------------------ weaver (AI) phase
 

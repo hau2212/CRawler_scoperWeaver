@@ -91,6 +91,33 @@ def _env_name_for(label: str) -> str:
     return "MC_PASS_" + re.sub(r"[^A-Za-z0-9]", "_", label).upper()
 
 
+def _slug(text: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "_", text).upper()
+
+
+def _secret(value: str, env_name: str, store_env: bool, env_vars: Dict[str, str]) -> str:
+    """Return what goes into the YAML file: the value itself, or a `${ENV}` reference (value kept in env_vars)."""
+    if not value or not store_env or value.startswith("${"):
+        return value
+    env_vars[env_name] = value
+    return "${" + env_name + "}"
+
+
+def _parse_eq_list(text: str) -> Dict[str, str]:
+    """`a=1; b=2` -> {"a": "1", "b": "2"} (values may contain '=')."""
+    out: Dict[str, str] = {}
+    for chunk in (text or "").split(";"):
+        if "=" in chunk:
+            k, v = chunk.split("=", 1)
+            if k.strip():
+                out[k.strip()] = v.strip()
+    return out
+
+
+def _parse_cookie_str(text: str) -> List[Dict[str, str]]:
+    return [{"name": k, "value": v} for k, v in _parse_eq_list(text).items()]
+
+
 def _parse_kv_list(text: str) -> Dict[str, str]:
     """`X-A: 1; X-B: 2` -> {"X-A": "1", "X-B": "2"}"""
     out: Dict[str, str] = {}
@@ -127,6 +154,7 @@ def run_wizard(
     asker: Optional[Asker] = None,
     check_login: Optional[Callable[[CrawlerConfig], Dict[str, Tuple[bool, str]]]] = None,
     check_weaver: Optional[Callable[[str], bool]] = None,
+    manual_login: Optional[Callable[[CrawlerConfig, str], bool]] = None,
 ) -> Tuple[CrawlerConfig, CrawlerConfig, Dict[str, str]]:
     """Ask everything step by step.
 
@@ -173,17 +201,29 @@ def run_wizard(
     roles: List[RoleConfig] = []
     runtime_roles: List[RoleConfig] = []
     env_vars: Dict[str, str] = {}
+    manual_roles: List[str] = []
     default_login_url = target.rstrip("/") + "/login"
     for i in range(n_roles):
         br = base_roles[i] if i < len(base_roles) else None
         console.print(f"\n[bold]Role {i + 1}/{n_roles}[/bold]")
         label = a.ask("  Tên role (vd admin, staff, user)",
                       default=br.label if br else ("admin" if i == 0 else f"role{i + 1}"))
-        needs_login = a.confirm("  Role này cần đăng nhập?", default=bool(br.login) if br else True)
+        method_default = {"login": "matkhau", "session": "token", "manual": "thucong", "none": "khong"}[
+            br.auth_method() if br else "login"
+        ]
+        console.print(
+            "  Cách xác thực: [bold]matkhau[/bold] = tool tự điền username/password · "
+            "[bold]token[/bold] = dán header (JWT/Bearer), cookie phiên hoặc token localStorage (SSO/MFA/captcha) · "
+            "[bold]thucong[/bold] = mở trình duyệt để bạn tự đăng nhập (SSO/MFA), tool lưu phiên lại · "
+            "[bold]khong[/bold] = không đăng nhập"
+        )
+        method = a.ask("  Cách xác thực", default=method_default, choices=["matkhau", "token", "thucong", "khong"])
         login: Optional[LoginConfig] = None
         runtime_login: Optional[LoginConfig] = None
         account_ref = br.account_ref if br else ""
-        if needs_login:
+        session_kwargs: Dict[str, Any] = {}
+        runtime_session_kwargs: Dict[str, Any] = {}
+        if method == "matkhau":
             bl = br.login if br and br.login else LoginConfig(login_url=default_login_url)
             username = a.ask("  Tài khoản (username / email)", default=bl.username)
             existing_pw = bl.password or ""
@@ -206,16 +246,50 @@ def run_wizard(
                 "  Lưu mật khẩu bằng biến môi trường thay vì ghi thẳng vào file? (khuyên dùng)",
                 default=not (existing_pw and not existing_pw.startswith("${")),
             )
-            if store_env and not password.startswith("${"):
-                env_name = _env_name_for(label)
-                env_vars[env_name] = password
-                file_pw = "${" + env_name + "}"
-            else:
-                file_pw = password
+            file_pw = _secret(password, _env_name_for(label), store_env, env_vars)
             common = dict(login_url=login_url, username=username, **sel)
             login = LoginConfig(password=file_pw, **common)
             runtime_login = LoginConfig(password=expand_env_refs(password), **common)
             account_ref = username or label
+        elif method == "token":
+            console.print("  Dán giá trị lấy từ trình duyệt đã đăng nhập (DevTools → Network / Application). "
+                          "Nhập sẽ bị ẩn; bỏ trống mục nào không dùng.")
+            account_ref = a.ask("  Tên tài khoản (để ghi vào tag)", default=account_ref or label)
+            keep = " (Enter = giữ như cũ)"
+            old_h = _fmt_kv(br.extra_headers) if br else ""
+            headers = _parse_kv_list(a.ask("  Header phiên, vd 'Authorization: Bearer eyJ...; X-Api-Key: abc'"
+                                           + (keep if old_h else ""), default=old_h or "", password=True))
+            old_c = "; ".join(f"{c['name']}={c['value']}" for c in br.cookies) if br else ""
+            cookies = _parse_cookie_str(a.ask("  Cookie phiên, vd 'SESSION=abc; csrftoken=xyz'"
+                                              + (keep if old_c else ""), default=old_c or "", password=True))
+            old_ls = "; ".join(f"{k}={v}" for k, v in br.local_storage.items()) if br else ""
+            local_storage = _parse_eq_list(a.ask("  Token trong localStorage, vd 'access_token=eyJ...'"
+                                                 + (keep if old_ls else ""), default=old_ls or "", password=True))
+            if not (headers or cookies or local_storage):
+                console.print("  [yellow]! Chưa nhập header/cookie/token nào — role này sẽ chạy như khách.[/yellow]")
+            check_url = a.ask("  API kiểm tra phiên còn hạn (vd /api/me) — bỏ trống nếu không",
+                              default=(br.session_check_url or "") if br else "")
+            store_env = a.confirm("  Lưu token/cookie bằng biến môi trường thay vì ghi vào file? (khuyên dùng)",
+                                  default=True)
+            base_env = _env_name_for(label).replace("MC_PASS_", "MC_TOKEN_")
+            file_headers = {k: _secret(v, f"{base_env}_{_slug(k)}", store_env, env_vars) for k, v in headers.items()}
+            file_cookies = [{"name": c["name"], "value": _secret(c["value"], f"{base_env}_COOKIE_{_slug(c['name'])}",
+                                                                store_env, env_vars)} for c in cookies]
+            file_ls = {k: _secret(v, f"{base_env}_LS_{_slug(k)}", store_env, env_vars) for k, v in local_storage.items()}
+            session_kwargs = dict(extra_headers=file_headers, cookies=file_cookies, local_storage=file_ls,
+                                  session_check_url=check_url or None)
+            runtime_session_kwargs = dict(
+                extra_headers=expand_env_refs(headers), cookies=expand_env_refs(cookies),
+                local_storage=expand_env_refs(local_storage), session_check_url=check_url or None,
+            )
+        elif method == "thucong":
+            console.print("  Tool sẽ mở trình duyệt thật; bạn đăng nhập (SSO, MFA, captcha...) rồi bấm Enter, "
+                          "tool lưu phiên vào file và dùng lại khi crawl.")
+            account_ref = a.ask("  Tên tài khoản (để ghi vào tag)", default=account_ref or label)
+            check_url = a.ask("  API kiểm tra phiên còn hạn (vd /api/me) — bỏ trống nếu không",
+                              default=(br.session_check_url or "") if br else "")
+            session_kwargs = runtime_session_kwargs = dict(manual_login=True, session_check_url=check_url or None)
+            manual_roles.append(label)
         tag_default = _fmt_kv(br.tag_headers) if br else ""
         role_tags = _parse_kv_list(a.ask("  Tag riêng cho role này (vd X-Ticket: PA-12) — bỏ trống nếu không",
                                          default=tag_default))
@@ -227,8 +301,8 @@ def run_wizard(
             proxy=br.proxy if br else None,
             start_urls=list(br.start_urls) if br else [],
         )
-        roles.append(RoleConfig(login=login, **role_kwargs))
-        runtime_roles.append(RoleConfig(login=runtime_login, **role_kwargs))
+        roles.append(RoleConfig(login=login, **role_kwargs, **session_kwargs))
+        runtime_roles.append(RoleConfig(login=runtime_login, **role_kwargs, **runtime_session_kwargs))
 
     # ---------------------------------------------------------------- 3. tags
     _step(2)
@@ -318,8 +392,16 @@ def run_wizard(
     file_cfg = CrawlerConfig(roles=roles, **common_cfg)
     runtime_cfg = CrawlerConfig(roles=runtime_roles, **common_cfg)
 
-    if check_login is not None and any(r.login for r in runtime_roles) and a.confirm(
-        "Thử đăng nhập từng tài khoản ngay bây giờ?", default=True
+    for lbl in manual_roles:
+        if manual_login is not None and a.confirm(f"Mở trình duyệt để đăng nhập thủ công cho role '{lbl}' ngay?",
+                                                  default=True):
+            ok = manual_login(runtime_cfg, lbl)
+            console.print(f"  {'[green]✓ Đã lưu phiên' if ok else '[red]✗ Chưa lưu được phiên'}[/] cho {lbl}")
+        else:
+            console.print(f"  [yellow]Nhớ chạy trước khi crawl:[/yellow] [cyan]mythcrawl login -c <file> --role {lbl}[/cyan]")
+
+    if check_login is not None and any(r.auth_method() != "none" for r in runtime_roles) and a.confirm(
+        "Thử đăng nhập / kiểm tra phiên từng tài khoản ngay bây giờ?", default=True
     ):
         results = check_login(runtime_cfg)
         for lbl, (ok, msg) in results.items():
@@ -337,7 +419,13 @@ def print_config_summary(cfg: CrawlerConfig) -> None:
     tbl.add_row("Scope", ", ".join(cfg.scope_hosts))
     for r in cfg.ordered_roles():
         tags = cfg.tag_headers_for_role(r)
-        acc = r.login.username if r.login else "(không đăng nhập)"
+        method = r.auth_method()
+        acc = {
+            "login": f"{r.login.username if r.login else ''} (tool tự đăng nhập)",
+            "session": "dùng header/cookie/token có sẵn (bỏ qua đăng nhập)",
+            "manual": "đăng nhập thủ công, dùng lại phiên đã lưu",
+            "none": "(không đăng nhập)",
+        }[method]
         tbl.add_row(f"Role R{r.privilege_rank} · {r.label}", f"{acc}\n tag → {_fmt_kv(tags)}"
                     + (f"\n proxy → {r.proxy}" if r.proxy else ""))
     tbl.add_row("Burp", cfg.upstream_proxy or "(không)")
@@ -386,27 +474,53 @@ def save_config_yaml(cfg: CrawlerConfig, path: Path, env_vars: Dict[str, str]) -
 
 
 def check_logins_live(cfg: CrawlerConfig) -> Dict[str, Tuple[bool, str]]:
-    """Open a browser and try each role's login (no crawling, no capture)."""
+    """Open a browser and verify each role's way in (script login / supplied session / saved manual session)."""
     from mythcrawl.browser.driver import BrowserDriver
     from mythcrawl.logging_utils import JsonlLogger
+    from mythcrawl.network.capture import NetworkCaptureManager
 
     async def _run() -> Dict[str, Tuple[bool, str]]:
         out: Dict[str, Tuple[bool, str]] = {}
-        Path(cfg.output_dir).mkdir(parents=True, exist_ok=True)
-        driver = BrowserDriver(cfg, JsonlLogger(Path(cfg.output_dir) / "login_check.jsonl"))
+        out_dir = Path(cfg.output_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        logger = JsonlLogger(out_dir / "login_check.jsonl")
+        driver = BrowserDriver(cfg, logger)
         await driver.start()
         try:
             for role in cfg.ordered_roles():
-                if role.login is None:
+                method = role.auth_method()
+                if method == "none":
                     out[role.label] = (True, "không cần đăng nhập")
                     continue
-                context, page = await driver.create_role_context(role, load_existing_state=False)
+                if method == "manual" and not Path(role.storage_state_path or "").exists():
+                    out[role.label] = (False, f"chưa có phiên — chạy `mythcrawl login --role {role.label}`")
+                    continue
+                context, page = await driver.create_role_context(role, load_existing_state=(method != "login"))
                 try:
-                    ok = await driver.perform_login(context, page, role)
-                    if ok:
-                        await driver.save_storage_state(context, role)
-                    out[role.label] = (ok, "đăng nhập thành công" if ok else
-                                       f"không xác nhận được đăng nhập (đang ở {page.url}) — kiểm tra selector/mật khẩu")
+                    if method == "login":
+                        ok = await driver.perform_login(context, page, role)
+                        if ok:
+                            await driver.save_storage_state(context, role)
+                        out[role.label] = (ok, "đăng nhập thành công" if ok else
+                                           f"không xác nhận được đăng nhập (đang ở {page.url}) — kiểm tra selector/mật khẩu")
+                        continue
+                    # session / manual: inject headers through the same route guard the crawl uses
+                    cap = NetworkCaptureManager(cfg, role.label, logger, out_dir / f"login_check_{role.label}.jsonl",
+                                                tag_headers=cfg.tag_headers_for_role(role),
+                                                auth_headers=role.extra_headers)
+                    await cap.attach(context, page)
+                    await driver.navigate_safely(page, cfg.target_url)
+                    if not role.session_check_url:
+                        out[role.label] = (True, "đã nạp phiên (không có URL kiểm tra nên chưa xác nhận được còn hạn)")
+                        continue
+                    from urllib.parse import urljoin
+
+                    url = urljoin(cfg.target_url.rstrip("/") + "/", role.session_check_url)
+                    status = int(await page.evaluate(
+                        "(u) => fetch(u, {credentials: 'include'}).then(r => r.status).catch(() => 0)", url))
+                    ok = 200 <= status < 300
+                    out[role.label] = (ok, f"{role.session_check_url} → HTTP {status}"
+                                       + ("" if ok else " — token/cookie sai hoặc hết hạn"))
                 except Exception as exc:  # pragma: no cover - surfaced to the user
                     out[role.label] = (False, str(exc)[:160])
                 finally:
@@ -416,6 +530,46 @@ def check_logins_live(cfg: CrawlerConfig) -> Dict[str, Tuple[bool, str]]:
         return out
 
     return asyncio.run(_run())
+
+
+def manual_login_live(cfg: CrawlerConfig, role_label: str, wait: Optional[Callable[[], Any]] = None) -> bool:
+    """Open a VISIBLE browser for this role, let the human log in (SSO / MFA / captcha), then save the session
+    (cookies + localStorage) to the role's storage_state_path. The scope guard is NOT installed here on purpose:
+    SSO identity providers live on other hosts."""
+    from mythcrawl.browser.driver import BrowserDriver
+    from mythcrawl.logging_utils import JsonlLogger
+
+    role = next(r for r in cfg.roles if r.label == role_label)
+    visible = cfg.model_copy(update={"headless": False})
+
+    async def _run() -> bool:
+        driver = BrowserDriver(visible, JsonlLogger(Path(cfg.output_dir) / "manual_login.jsonl"))
+        await driver.start()
+        try:
+            context, page = await driver.create_role_context(role, load_existing_state=False)
+            start = cfg.target_url
+            await driver.navigate_safely(page, start)
+            console.print(Panel.fit(
+                f"Trình duyệt đã mở cho role [bold]{role.label}[/bold].\n"
+                "1. Đăng nhập như bình thường (SSO, MFA, captcha...)\n"
+                "2. Đợi tới khi vào được trang chính của ứng dụng\n"
+                "3. Quay lại đây và bấm [bold]Enter[/bold] (đừng đóng trình duyệt trước)",
+                title="Đăng nhập thủ công", border_style="magenta"))
+            if wait is not None:
+                await asyncio.to_thread(wait)
+            else:
+                await asyncio.to_thread(input, "Đăng nhập xong thì bấm Enter... ")
+            await driver.save_storage_state(context, role)
+            await context.close()
+            return Path(role.storage_state_path or "").exists()
+        finally:
+            await driver.close()
+
+    ok = asyncio.run(_run())
+    if ok:
+        console.print(f"[green]✓ Đã lưu phiên vào {role.storage_state_path}[/green] "
+                      "(file chứa cookie đăng nhập — không commit, không gửi cho người khác)")
+    return ok
 
 
 def check_weaver_live(server_url: str) -> bool:

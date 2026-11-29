@@ -104,9 +104,13 @@ class NetworkCaptureManager:
         output_jsonl: Path,
         static_js_scanner: Optional[StaticJsScanner] = None,
         tag_headers: Optional[Dict[str, str]] = None,
+        auth_headers: Optional[Dict[str, str]] = None,
     ) -> None:
         self.config = config
         self.tag_headers: Dict[str, str] = dict(tag_headers or {})
+        # Session headers supplied by the user (JWT / API key) for skip-login roles; in-scope requests only
+        self.auth_headers: Dict[str, str] = dict(auth_headers or {})
+        self.unauthorized_count: int = 0
         self.crawl_round: int = 1
         self.phase: str = "algorithm"
         # id(Request) -> (applied tags, session fingerprint), filled by the route guard
@@ -189,6 +193,8 @@ class NetworkCaptureManager:
             sent_headers = await req.all_headers()
         except Exception:
             sent_headers = dict(req.headers)
+        if self.auth_headers:
+            sent_headers = apply_tag_headers(sent_headers, self.auth_headers)
         fingerprint = session_fingerprint(sent_headers)
         self._route_meta[id(req)] = (dict(self.tag_headers), fingerprint)
         pending = self._pending_by_req_obj.get(id(req))
@@ -246,7 +252,7 @@ class NetworkCaptureManager:
                 await route.abort("blockedbyclient")
                 return
 
-        if self.tag_headers:
+        if self.tag_headers or self.auth_headers:
             await route.continue_(headers=apply_tag_headers(sent_headers, self.tag_headers))
         else:
             await route.continue_()
@@ -298,6 +304,7 @@ class NetworkCaptureManager:
         rec.response_content_type = resp.headers.get("content-type", "")
         if resp.status == 401 and not self.allow_real_writes_for_login:
             self.saw_401_since_reset = True
+            self.unauthorized_count += 1
 
         if "json" in rec.response_content_type.lower() and 200 <= resp.status < 300:
             import asyncio
@@ -335,6 +342,8 @@ class NetworkCaptureManager:
         parsed = urlparse(url)
         query_params = parse_qs(parsed.query, keep_blank_values=True)
         headers = dict(req.headers)
+        if self.auth_headers:
+            headers = apply_tag_headers(headers, self.auth_headers)
         raw_body = ""
         try:
             pd = req.post_data

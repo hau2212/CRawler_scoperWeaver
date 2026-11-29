@@ -53,6 +53,27 @@ class RoleConfig(BaseModel):
     tag_headers: Dict[str, str] = Field(default_factory=dict)
     # Per-role upstream proxy (e.g. one Burp listener port per account); falls back to CrawlerConfig.upstream_proxy
     proxy: Optional[str] = None
+    # Skip-login session material (SSO / MFA / captcha): injected by the crawler, never typed by the AI.
+    #   extra_headers  -> e.g. {"Authorization": "Bearer eyJ..."}; stamped on in-scope requests only
+    #   cookies        -> e.g. [{"name": "SESSION", "value": "..."}]
+    #   local_storage / session_storage -> e.g. {"access_token": "eyJ..."} for SPAs that read the token from storage
+    local_storage: Dict[str, str] = Field(default_factory=dict)
+    session_storage: Dict[str, str] = Field(default_factory=dict)
+    # Optional URL (absolute or path) that must answer 2xx with this session, e.g. "/api/auth/me"
+    session_check_url: Optional[str] = None
+    # True = the user logs in by hand in a real browser (`mythcrawl login`), the crawler reuses storage_state_path
+    manual_login: bool = False
+
+    def auth_method(self) -> str:
+        """login (script fills username/password) | session (headers/cookies/storage) | manual (saved browser
+        state from `mythcrawl login`) | none"""
+        if self.login is not None:
+            return "login"
+        if self.extra_headers or self.cookies or self.local_storage or self.session_storage:
+            return "session"
+        if self.manual_login:
+            return "manual"
+        return "none"
 
     @field_validator("label")
     @classmethod
