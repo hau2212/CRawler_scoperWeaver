@@ -45,11 +45,12 @@ def build_mcp(session: CrawlSession) -> MCPServer:
     @mcp.tool(description="Start (or restart) a crawl session: opens one browser per role, logs each role in "
                           "(script / saved session / pasted token — credentials never pass through you), and opens "
                           "one tagged egress port per role. target_url and roles are optional overrides of the "
-                          "server config; extra_scope_hosts adds API hosts. Returns per-role authentication results.")
+                          "server config; extra_scope_hosts adds API hosts. If a compatible session is already "
+                          "running (another worker started it) it is reused — pass restart=true only to start over.")
     @_guard
     async def start_session(target_url: Optional[str] = None, roles: Optional[List[str]] = None,
-                            extra_scope_hosts: Optional[List[str]] = None) -> Dict[str, Any]:
-        return await session.start(target_url, roles, extra_scope_hosts)
+                            extra_scope_hosts: Optional[List[str]] = None, restart: bool = False) -> Dict[str, Any]:
+        return await session.start(target_url, roles, extra_scope_hosts, restart)
 
     @mcp.tool(description="Session overview: target, roles, authentication, request counts, pending held writes.")
     @_guard

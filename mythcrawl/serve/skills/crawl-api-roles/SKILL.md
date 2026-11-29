@@ -42,8 +42,10 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
 
 ## Procedure
 
-1. `session_status`; then `start_session` (pass `target_url` / `roles` only if the task specifies them). If a role
-   is not authenticated, report the message for that role and continue with the others.
+1. `session_status`; then `start_session` (pass `target_url` / `roles` only if the task specifies them). If a session
+   is already active it is reused — never pass `restart=true` unless the user asked to start over (other workers may
+   be using it). If a role is not authenticated, report the message for that role and continue with the others.
+   In a multi-worker task, take one role (or one gap list) per worker instead of all doing the same role.
 2. Roles in privilege order (highest first). For each role:
    1. `crawl_sweep(role, max_minutes=10)`.
    2. `get_gaps(role)` and work the queue:

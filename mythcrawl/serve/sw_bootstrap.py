@@ -17,6 +17,9 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
+# pentest = standalone chat agent (simplest way to run a crawl); worker = executes task intents
+AGENTS_TO_GRANT = ["pentest", "worker"]
+
 RULES = [
     {
         "name": "MythCrawl · duyệt request ghi",
@@ -150,6 +153,23 @@ class ScopeWeaverAdmin:
             raise RuntimeError(f"Skill {name}: ghi SKILL.md lỗi HTTP {w.status_code} {w.text[:200]}")
         return created
 
+    def grant_visibility(self, agent_key: str, mcp_ids: List[int], skill: str) -> Optional[str]:
+        """Make the skill (and MCP servers) visible to one agent, merged with what it already sees.
+
+        ScopeWeaver agents only get skills/MCP listed in their agent_visibility; PUT replaces the whole set.
+        """
+        r = self.http.get(f"{self.base}/api/agents/{agent_key}/visibility")
+        if r.status_code == 404:
+            return None
+        r.raise_for_status()
+        cur = r.json()
+        mcp = sorted({int(x) for x in (cur.get("mcp") or [])} | set(mcp_ids))
+        skills = sorted(set(cur.get("skill") or []) | {skill})
+        w = self.http.put(f"{self.base}/api/agents/{agent_key}/visibility", json={"mcp": mcp, "skill": skills})
+        if w.status_code != 200:
+            raise RuntimeError(f"Agent {agent_key}: HTTP {w.status_code} {w.text[:200]}")
+        return agent_key
+
     def skills(self) -> List[str]:
         r = self.http.get(f"{self.base}/api/skills")
         if r.status_code != 200:
@@ -200,4 +220,9 @@ def bootstrap(
     res.steps.append(f"Skill crawl-api-roles: {sw.upsert_skill('crawl-api-roles', skill_md)}")
     if "crawl-api-roles" not in sw.skills():
         res.warnings.append("ScopeWeaver chưa liệt kê skill crawl-api-roles.")
+
+    # Agents only see skills/MCP made visible to them: chat agent "pentest" and task workers
+    mcp_ids = [mc["id"]] + ([bm["id"]] if burp_mcp_url else [])
+    granted = [k for k in AGENTS_TO_GRANT if sw.grant_visibility(k, mcp_ids, "crawl-api-roles")]
+    res.steps.append(f"Bật skill + MCP cho agent: {', '.join(granted) or '(không tìm thấy agent)'}")
     return res

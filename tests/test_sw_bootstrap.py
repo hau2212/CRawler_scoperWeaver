@@ -11,7 +11,8 @@ from mythcrawl.serve.sw_bootstrap import bootstrap
 
 
 def start_fake_scopeweaver():
-    st: Dict[str, Any] = {"hash": "", "mcp": [], "rules": [], "skills": {}, "settings": {}, "next": 1}
+    st: Dict[str, Any] = {"hash": "", "mcp": [], "rules": [], "skills": {}, "settings": {}, "next": 1,
+                          "vis": {"pentest": {"mcp": [99], "skill": ["api-recon"]}, "worker": {"mcp": [], "skill": []}}}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -51,6 +52,9 @@ def start_fake_scopeweaver():
                 return self._json(200, {"rules": st["rules"]})
             if self.path == "/api/skills":
                 return self._json(200, {"skills": [{"name": n} for n in st["skills"]]})
+            if self.path.startswith("/api/agents/") and self.path.endswith("/visibility"):
+                key = self.path.split("/")[3]
+                return self._json(200, st["vis"][key]) if key in st["vis"] else self._json(404, {})
             self._json(404, {})
 
         def do_POST(self) -> None:
@@ -101,6 +105,9 @@ def start_fake_scopeweaver():
             if self.path == "/api/settings":
                 st["settings"].update(b)
                 return self._json(200, {})
+            if self.path.startswith("/api/agents/") and self.path.endswith("/visibility"):
+                st["vis"][self.path.split("/")[3]] = b
+                return self._json(200, {"ok": True})
             if self.path.startswith("/api/skills/") and self.path.endswith("/files/SKILL.md"):
                 st["skills"][self.path.split("/")[3]]["content"] = b["content"]
                 return self._json(200, {})
@@ -133,5 +140,9 @@ def test_bootstrap_registers_everything_and_is_idempotent() -> None:
         assert st["settings"] == {"global_proxy": "http://host.docker.internal:8080"}
         skill = st["skills"]["crawl-api-roles"]
         assert skill["mcps"] == ["mythcrawl", "burp"] and "mcps: mythcrawl, burp" in skill["content"]
+        ids = sorted(m["id"] for m in st["mcp"])
+        # merged with what the agent already had, not replaced
+        assert st["vis"]["pentest"] == {"mcp": sorted([99] + ids), "skill": ["api-recon", "crawl-api-roles"]}
+        assert st["vis"]["worker"] == {"mcp": ids, "skill": ["crawl-api-roles"]}
     finally:
         srv.shutdown()

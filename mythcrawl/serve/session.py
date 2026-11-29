@@ -198,8 +198,16 @@ class CrawlSession:
     # ------------------------------------------------------------------ lifecycle
 
     async def start(self, target_url: Optional[str] = None, roles: Optional[List[str]] = None,
-                    extra_scope_hosts: Optional[List[str]] = None) -> Dict[str, Any]:
+                    extra_scope_hosts: Optional[List[str]] = None, restart: bool = False) -> Dict[str, Any]:
         async with self.lock:
+            # Several agents/workers may call start_session: reuse a compatible running session instead of
+            # tearing down browsers another worker is using.
+            if self.roles and self.config is not None and not restart:
+                same_target = not target_url or target_url.rstrip("/") == self.config.target_url.rstrip("/")
+                same_roles = not roles or set(roles) <= set(self.roles)
+                if same_target and same_roles:
+                    return {"already_active": True, "note": "session reused; pass restart=true to start over",
+                            **self.status()}
             await self._stop_unlocked()
             data = self.base_config.model_dump()
             if target_url:
