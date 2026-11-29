@@ -31,6 +31,7 @@ touches:          # file/module dự kiến sửa (để tránh hai người cù
 | T-17 | `mythcrawl serve` (MCP) + cổng mitmproxy theo role + hàng chờ duyệt + Burp MCP bridge + bộ Docker | — | done |
 | T-18 | Chạy thật với LLM (GLM) trên ScopeWeaver + Burp/Logger++ thật; tinh chỉnh skill theo kết quả | 4 | todo |
 | T-19 | Thu nhỏ image mythcrawl (chỉ Chromium thay vì cả 3 trình duyệt) | — | todo |
+| T-20 | Script cài đặt menu (`deploy/install.ps1/.cmd/.sh`) + lệnh `check-login` / `sw-status` / `sw-crawl` | — | review |
 | T-14 | Weaver pha 2 v2: AI gợi ý đường đi tới API còn thiếu trong Coverage (endpoint gateway mới) | 4 | todo |
 
 Thứ tự gợi ý khi nhiều người làm song song (không đụng file của nhau):

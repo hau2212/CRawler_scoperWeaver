@@ -3,6 +3,16 @@
 Hướng dẫn đầy đủ: mục **"Bộ Docker: ScopeWeaver làm não"** trong [`../docs/HUONG_DAN.md`](../docs/HUONG_DAN.md)
 (hoặc `mythcrawl guide docker`).
 
+**Cách nhanh nhất — script cài đặt (menu: 1 = làm hết, 2 = kiểm tra lỗi, 5 = bắt đầu crawl…):**
+
+Windows (PowerShell), máy chưa có gì:
+```powershell
+iwr https://raw.githubusercontent.com/hau2212/CRawler_scoperWeaver/claude/zealous-feynman-pb9401/deploy/install.ps1 -OutFile $env:TEMP\mc-install.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\mc-install.ps1
+```
+Đã có repo: bấm đúp `deploy\install.cmd`. Linux/macOS: `bash deploy/install.sh`.
+
+Cài tay:
 ```bash
 cp .env.example .env                              # mật khẩu + 2 link Burp (BURP_PROXY, BURP_MCP_URL)
 cp config/config.example.yaml config/config.yaml  # target, role, tài khoản

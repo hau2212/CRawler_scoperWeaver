@@ -12,6 +12,7 @@ from mythcrawl.serve.sw_bootstrap import bootstrap
 
 def start_fake_scopeweaver():
     st: Dict[str, Any] = {"hash": "", "mcp": [], "rules": [], "skills": {}, "settings": {}, "next": 1,
+                          "llm": {"configured": False}, "conversations": [],
                           "vis": {"pentest": {"mcp": [99], "skill": ["api-recon"]}, "worker": {"mcp": [], "skill": []}, "auto": {"mcp": [], "skill": []}}}
 
     class H(BaseHTTPRequestHandler):
@@ -46,10 +47,13 @@ def start_fake_scopeweaver():
             if self.path.startswith("/api/mcp/") and self.path.endswith("/tools"):
                 mid = int(self.path.split("/")[3])
                 m = next(x for x in st["mcp"] if x["id"] == mid)
-                tools = ["start_session", "crawl_sweep"] if m["name"] == "mythcrawl" else ["get_proxy_http_history"]
+                tools = ([f"tool_{i}" for i in range(16)] if m["name"] == "mythcrawl"
+                         else ["get_proxy_http_history"])
                 return self._json(200, {"tools": [{"name": t} for t in tools]})
             if self.path == "/api/intercept/rules":
                 return self._json(200, {"rules": st["rules"]})
+            if self.path == "/api/llm":
+                return self._json(200, st["llm"])
             if self.path == "/api/skills":
                 return self._json(200, {"skills": [{"name": n} for n in st["skills"]]})
             if self.path.startswith("/api/agents/") and self.path.endswith("/visibility"):
@@ -80,6 +84,15 @@ def start_fake_scopeweaver():
                 return self._json(200, {"id": b["id"]})
             if self.path.endswith("/refresh"):
                 return self._json(200, {})
+            if self.path == "/api/conversations":
+                conv = {"id": len(st["conversations"]) + 1, "agent_key": b["agent_key"], "title": b["title"], "msgs": []}
+                st["conversations"].append(conv)
+                return self._json(200, conv)
+            if self.path.startswith("/api/conversations/") and self.path.endswith("/messages"):
+                if not st["llm"]["configured"]:
+                    return self._json(503, {"error": "No LLM is configured."})
+                st["conversations"][int(self.path.split("/")[3]) - 1]["msgs"].append(b["message"])
+                return self._json(200, {"ok": True})
             if self.path == "/api/intercept/rules":
                 assert b["match_target"] in ("tool_name", "tool_input") and b["match_type"] in ("string", "regex")
                 assert b["action"] in ("allow", "deny", "ask")

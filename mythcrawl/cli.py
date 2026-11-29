@@ -618,6 +618,56 @@ def lab_serve_cmd(
         server.shutdown()
 
 
+@app.command("check-login")
+def check_login_cmd() -> None:
+    """(Trong container) Thử đăng nhập mới mọi role qua đường thật; in lý do + hướng dẫn sửa nếu lỗi."""
+    from mythcrawl.serve.stackctl import check_login
+
+    try:
+        ok, lines = check_login()
+    except Exception as exc:
+        console.print(f"[red]✗ {exc}[/red]")
+        raise typer.Exit(code=2)
+    for line in lines:
+        console.print(line, highlight=False, markup=False)
+    raise typer.Exit(code=0 if ok else 1)
+
+
+@app.command("sw-status")
+def sw_status_cmd(agent: str = typer.Option("pentest", "--agent")) -> None:
+    """(Trong container) ScopeWeaver đã sẵn sàng crawl chưa: LLM, MCP, skill; hướng dẫn nếu thiếu."""
+    from mythcrawl.serve.stackctl import sw_status
+
+    try:
+        ok, lines = sw_status(agent)
+    except Exception as exc:
+        console.print(f"[red]✗ Không đọc được trạng thái ScopeWeaver: {exc}[/red]")
+        raise typer.Exit(code=2)
+    for line in lines:
+        console.print(line, highlight=False, markup=False)
+    raise typer.Exit(code=0 if ok else 1)
+
+
+@app.command("sw-crawl")
+def sw_crawl_cmd(
+    agent: str = typer.Option("pentest", "--agent", help="Agent ScopeWeaver dùng để crawl"),
+    note: str = typer.Option("", "--note", help="Ghi chú thêm cho agent"),
+    show_prompt: bool = typer.Option(False, "--show-prompt"),
+) -> None:
+    """(Trong container) Tạo hội thoại trong ScopeWeaver với agent crawl và gửi lệnh crawl theo cấu hình hiện tại."""
+    from mythcrawl.serve.stackctl import start_crawl
+
+    try:
+        res = start_crawl(agent, note)
+    except Exception as exc:
+        console.print(f"[red]✗ {exc}[/red]")
+        raise typer.Exit(code=1)
+    console.print(f"✓ Đã gửi lệnh crawl — hội thoại #{res['conversation_id']} \"{res['title']}\" (agent {res['agent']})",
+                  highlight=False, markup=False)
+    if show_prompt:
+        console.print(res["prompt"], highlight=False, markup=False)
+
+
 @app.command("demo")
 def demo_cmd(
     weaver: str = typer.Option("mock", "--weaver", help="mock (mặc định) | off | URL Weaver gateway thật"),

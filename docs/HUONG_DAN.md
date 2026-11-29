@@ -67,7 +67,23 @@ ScopeWeaver :8787 ──MCP──► mythcrawl:8765 (trình duyệt từng role,
 mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Elastic ──► target
 ```
 
-**Cài trên máy mới** (chỉ cần Docker + Burp đang chạy):
+**Cài bằng script (khuyên dùng)** — menu, chọn **1** là tự làm hết (kiểm tra/cài Docker, tải code, tạo `.env` với
+mật khẩu ngẫu nhiên, tạo config, build, chạy, đợi bootstrap, kiểm tra), chọn **2** để kiểm tra & chẩn đoán lỗi:
+- Windows, máy mới: mở PowerShell, dán 2 dòng
+  `iwr https://raw.githubusercontent.com/hau2212/CRawler_scoperWeaver/claude/zealous-feynman-pb9401/deploy/install.ps1 -OutFile $env:TEMP\mc-install.ps1`
+  rồi `powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\mc-install.ps1`
+- Windows, đã có repo: bấm đúp `deploy\install.cmd`
+- Linux/macOS: `bash deploy/install.sh` (máy mới: tải `deploy/install.sh` bằng curl rồi `bash install.sh`)
+- Chạy thẳng một mục: `install.cmd 2` / `bash install.sh 2`
+
+Menu: 1 cài đầy đủ · 2 kiểm tra (cổng Burp trên máy, `doctor`, `sw-status`, `check-login`) · 3 cập nhật ·
+4 khởi động lại · 5 bắt đầu crawl (`sw-crawl`: tạo hội thoại với agent trong ScopeWeaver) · 6 mở giao diện · 7 log ·
+8 việc phải làm tay · 9 dừng · 10 xóa sạch dữ liệu. Chạy lại mục 1 an toàn: bước đã xong được bỏ qua, `.env` và
+config có sẵn được giữ. Script không tự làm được phần Burp (listener, Intercept off, MCP, Logger++, extension chặn
+request) và thêm API key LLM trong ScopeWeaver — mục 8 hướng dẫn từng bước. Cài lại trên máy đã có dữ liệu cũ: script
+phát hiện volume cũ (mật khẩu cũ không khớp `.env` mới) và hỏi xóa, hoặc bạn chép lại `.env` cũ.
+
+**Cài tay trên máy mới** (chỉ cần Docker + Burp đang chạy):
 1. Lấy thư mục `deploy/` của repo (clone repo hoặc tải 4 file: `docker-compose.yml`, `.env.example`,
    `config/config.example.yaml`).
 2. `cp .env.example .env` → điền `POSTGRES_PASSWORD`, `SCOPEWEAVER_ADMIN_PASSWORD`, `MYTHCRAWL_MCP_TOKEN`, và **2 link
@@ -350,6 +366,7 @@ File `output/mythcrawl_report.xlsx` gồm 8 sheet:
 | `mythcrawl` | Menu interactive |
 | `mythcrawl serve -c file` | MCP server cho agent (ScopeWeaver) + cổng proxy theo role |
 | `mythcrawl doctor` | Kiểm tra từng chặng: config, trình duyệt, Burp proxy, Burp MCP, ScopeWeaver |
+| `mythcrawl check-login` · `sw-status` · `sw-crawl [--note]` | (trong container, script cài đặt gọi) thử đăng nhập mọi role · ScopeWeaver sẵn sàng chưa · gửi lệnh crawl cho agent |
 | `mythcrawl sw-bootstrap` | Cài đặt ScopeWeaver: MCP, rule duyệt, skill, proxy (stack tự chạy) |
 | `mythcrawl burp-bridge` | Cầu nối Burp MCP cho container (stack tự chạy) |
 | `mythcrawl lab-serve` | App lab 2 role để thử |
