@@ -78,7 +78,7 @@ mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Ela
    gói GHCR mặc định private → bật public trong Package settings hoặc `docker login ghcr.io`).
 5. `docker compose up -d` → service `bootstrap` tự: tạo admin ScopeWeaver, khai MCP `mythcrawl` + `burp`, tạo rule
    **duyệt request ghi** + rule **chặn Burp MCP gửi request**, trỏ proxy MITM của ScopeWeaver sang Burp, nạp skill
-   `crawl-api-roles`. Xem kết quả: `docker compose logs bootstrap`.
+   `crawl-api-roles` và bật nó cho agent Penetration testing, Worker và Auto. Xem kết quả: `docker compose logs bootstrap`.
 6. Mở `http://localhost:8787` → **LLM**: thêm GLM (hoặc model khác) và bật.
 7. Tạo task / chat: *"Dùng skill crawl-api-roles, crawl toàn bộ API của <target> cho mọi role"*.
 8. Khi agent muốn gửi thật một request ghi, ScopeWeaver hiện thẻ **chờ duyệt** → bạn duyệt / từ chối.

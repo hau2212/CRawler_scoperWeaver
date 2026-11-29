@@ -12,7 +12,7 @@ from mythcrawl.serve.sw_bootstrap import bootstrap
 
 def start_fake_scopeweaver():
     st: Dict[str, Any] = {"hash": "", "mcp": [], "rules": [], "skills": {}, "settings": {}, "next": 1,
-                          "vis": {"pentest": {"mcp": [99], "skill": ["api-recon"]}, "worker": {"mcp": [], "skill": []}}}
+                          "vis": {"pentest": {"mcp": [99], "skill": ["api-recon"]}, "worker": {"mcp": [], "skill": []}, "auto": {"mcp": [], "skill": []}}}
 
     class H(BaseHTTPRequestHandler):
         def log_message(self, *a: Any) -> None:
@@ -158,5 +158,6 @@ def test_bootstrap_registers_everything_and_is_idempotent() -> None:
         # merged with what the agent already had, not replaced
         assert st["vis"]["pentest"] == {"mcp": sorted([99] + ids), "skill": ["api-recon", "crawl-api-roles"]}
         assert st["vis"]["worker"] == {"mcp": ids, "skill": ["crawl-api-roles"]}
+        assert st["vis"]["auto"] == {"mcp": ids, "skill": ["crawl-api-roles"]}
     finally:
         srv.shutdown()

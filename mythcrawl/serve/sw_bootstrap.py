@@ -17,8 +17,9 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-# pentest = standalone chat agent (simplest way to run a crawl); worker = executes task intents
-AGENTS_TO_GRANT = ["pentest", "worker"]
+# pentest = standalone chat agent (simplest way to run a crawl); worker = executes task intents;
+# auto = default chat agent people often start with
+AGENTS_TO_GRANT = ["pentest", "worker", "auto"]
 
 RULES = [
     {
