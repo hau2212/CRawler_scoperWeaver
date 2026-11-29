@@ -38,7 +38,10 @@ services:
         condition: service_healthy
     environment:
       SCOPEWEAVER_LANGUAGE: ${SCOPEWEAVER_LANGUAGE:-en}
+      ARTEX_LANGUAGE: ${SCOPEWEAVER_LANGUAGE:-en}
+      # Released images (e.g. v0.9.6) still read the legacy ARTEX_* name; newer source reads SCOPEWEAVER_*. Set both.
       SCOPEWEAVER_PG_DSN: postgres://artex:${POSTGRES_PASSWORD}@postgres:5432/artex?sslmode=disable
+      ARTEX_PG_DSN: postgres://artex:${POSTGRES_PASSWORD}@postgres:5432/artex?sslmode=disable
     extra_hosts:
       - "host.docker.internal:host-gateway"
     ports:
@@ -81,6 +84,8 @@ services:
     <<: *mythcrawl
     command: ["mythcrawl", "sw-bootstrap"]
     restart: "no"
+    healthcheck:
+      disable: true
     environment:
       SCOPEWEAVER_URL: ${SCOPEWEAVER_URL:-http://scopeweaver:8787}
       MYTHCRAWL_MCP_URL_FOR_SW: http://mythcrawl:8765/mcp
@@ -101,6 +106,8 @@ services:
     <<: *mythcrawl
     command: ["mythcrawl", "lab-serve", "--host", "0.0.0.0", "--port", "3000"]
     profiles: ["lab"]
+    healthcheck:
+      disable: true
     ports:
       - "3000:3000"
 
