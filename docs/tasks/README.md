@@ -32,6 +32,12 @@ touches:          # file/module dự kiến sửa (để tránh hai người cù
 | T-18 | Chạy thật với LLM (GLM) trên ScopeWeaver + Burp/Logger++ thật; tinh chỉnh skill theo kết quả | 4 | todo |
 | T-19 | Thu nhỏ image mythcrawl (chỉ Chromium thay vì cả 3 trình duyệt) | — | todo |
 | T-20 | Script cài đặt menu (`deploy/install.ps1/.cmd/.sh`) + lệnh `check-login` / `sw-status` / `sw-crawl` | — | review |
+| T-21 | Benchmark có đáp án (crAPI ~50 API, Juice Shop) + lệnh chấm recall — xem `docs/PROPOSAL-V2.md` | — | todo |
+| T-22 | Chờ theo sự kiện (đã làm: −36% thời gian lab) + chặn ảnh/font + gộp phần tử cùng khuôn | — | in_progress |
+| T-23 | Engine v2: nhiều tab/role, các role song song, không quay lui | — | todo |
+| T-24 | Tầng 0: bản đồ API tĩnh (source map, AST JS, OpenAPI/GraphQL, katana qua cổng role) | — | todo |
+| T-25 | Tầng 2: kiểm chứng GET hàng loạt + tool `auto_crawl` (1 lần gọi) | — | todo |
+| T-26 | Tầng 3: AI viết recipe, lưu & chạy lại không cần LLM | — | todo |
 | T-14 | Weaver pha 2 v2: AI gợi ý đường đi tới API còn thiếu trong Coverage (endpoint gateway mới) | 4 | todo |
 
 Thứ tự gợi ý khi nhiều người làm song song (không đụng file của nhau):

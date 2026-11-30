@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
+import weakref
 from pathlib import Path
 from typing import Any, Callable, List, Optional, Tuple
 from urllib.parse import urlparse
@@ -51,6 +53,8 @@ class BrowserDriver:
         self.last_login_error: dict[str, str] = {}
         self.last_login_screenshot: dict[str, str] = {}
         self.last_dialog: dict[str, str] = {}
+        # page -> {request: start time} of requests that can still change what the page shows
+        self._inflight: "weakref.WeakKeyDictionary[Page, dict]" = weakref.WeakKeyDictionary()
 
     async def start(self) -> None:
         self._playwright = await async_playwright().start()
@@ -124,6 +128,7 @@ class BrowserDriver:
 
         context = await self._browser.new_context(**context_kwargs)
         await context.add_init_script(self._sensor_script)
+        await context.add_init_script(_MUTATION_CLOCK_JS)
         if role.local_storage or role.session_storage:
             await context.add_init_script(self._storage_seed_script(role))
 
@@ -382,19 +387,63 @@ class BrowserDriver:
             self.logger.log("navigate_error", level="warning", url=url, error=str(exc))
             return False
 
+    def _track(self, page: Page) -> dict:
+        """Start counting in-flight requests of a page (once). Only requests that can change the UI count:
+        documents, scripts, XHR/fetch. Images, fonts, media, styles, websockets and event streams never block."""
+        inflight = self._inflight.get(page)
+        if inflight is not None:
+            return inflight
+        inflight = {}
+        self._inflight[page] = inflight
+
+        def started(req: Any) -> None:
+            if req.resource_type in _QUIET_TYPES:
+                inflight[req] = time.monotonic()
+
+        def done(req: Any) -> None:
+            inflight.pop(req, None)
+
+        page.on("request", started)
+        page.on("requestfinished", done)
+        page.on("requestfailed", done)
+        return inflight
+
     async def wait_settled(self, page: Page, settle_ms: int = 500) -> None:
+        """Return as soon as the page is quiet instead of sleeping a fixed time.
+
+        Quiet = no UI-relevant request in flight for 150 ms and no DOM mutation for 120 ms. Requests running longer
+        than 2 s (long-poll, streaming, slow analytics) are ignored so they cannot hold every action hostage — the
+        old networkidle wait hit its full timeout on any page with polling. Upper bound: 3 x settle_ms
+        (min 0.8 s, max 3 s)."""
+        inflight = self._track(page)
         try:
             await page.wait_for_load_state("domcontentloaded", timeout=4000)
         except Exception:
             pass
-        try:
-            await page.wait_for_load_state("networkidle", timeout=min(3000, max(1200, settle_ms * 3)))
-        except Exception:
-            pass
-        try:
-            await page.wait_for_timeout(settle_ms)
-        except Exception:
-            pass
+        start = time.monotonic()
+        cap = min(3.0, max(0.8, settle_ms * 3 / 1000))
+        net_quiet_since: Optional[float] = None
+        while True:
+            now = time.monotonic()
+            if now - start >= cap:
+                return
+            busy = [t for t in inflight.values() if now - t < 2.0]
+            if busy:
+                net_quiet_since = None
+            else:
+                net_quiet_since = net_quiet_since or now
+                if now - net_quiet_since >= 0.15 and now - start >= 0.06:
+                    try:
+                        idle_ms = await page.evaluate(
+                            "() => performance.now() - (window.__mcLastMutation || 0)")
+                    except Exception:
+                        idle_ms = 0  # navigation in progress: not settled yet
+                    if idle_ms >= 120:
+                        return
+            try:
+                await asyncio.sleep(0.04)
+            except Exception:
+                return
 
     async def extract_dom_state(self, page: Page) -> dict[str, Any]:
         """Resiliently extract DOM state, retrying cleanly if a navigation destroys the JS context."""
@@ -507,3 +556,23 @@ class BrowserDriver:
             except Exception:
                 pass
             return ""
+
+
+# Resource types whose loading can still change the UI (wait_settled waits for these)
+_QUIET_TYPES = {"document", "script", "xhr", "fetch"}
+
+# Timestamp of the last DOM mutation, read by wait_settled
+_MUTATION_CLOCK_JS = """
+(() => {
+  if (window.__mcMutationClock) return;
+  window.__mcMutationClock = true;
+  window.__mcLastMutation = performance.now();
+  const start = () => {
+    const root = document.documentElement;
+    if (!root) return setTimeout(start, 10);
+    new MutationObserver(() => { window.__mcLastMutation = performance.now(); })
+      .observe(root, {subtree: true, childList: true, attributes: true, characterData: true});
+  };
+  start();
+})();
+"""
