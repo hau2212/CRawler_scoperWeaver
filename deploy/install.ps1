@@ -239,13 +239,29 @@ function Check-Ports {
     }
     return $true
 }
+function Build-MythCrawl {
+    # Pull the ~900MB base image first: `docker pull` retries/resumes layers, a build interrupted mid-download does not
+    $from = (Get-Content (Join-Path $script:Repo "Dockerfile") | Where-Object { $_ -match "^FROM " } | Select-Object -First 1) -replace "^FROM\s+", ""
+    Step "Tải image nền $from (~900MB, lần đầu lâu; mạng rớt thì tự thử lại)"
+    for ($i = 1; $i -le 5; $i++) {
+        & docker pull $from | Out-Host
+        if ($LASTEXITCODE -eq 0) { break }
+        Warn "Tải lỗi (lần $i/5) — thử lại sau 15 giây..."; Start-Sleep -Seconds 15
+    }
+    Step "Build image MythCrawl (~2–5 phút)"
+    for ($i = 1; $i -le 2; $i++) {
+        if (Dc build mythcrawl) { return $true }
+        if ($i -eq 1) { Warn "Build lỗi — xóa cache build có thể đã hỏng (mạng rớt giữa chừng) rồi thử lại"; & docker builder prune -f | Out-Null }
+    }
+    Bad "Build thất bại. Kiểm tra mạng, ổ đĩa trống (Docker Desktop → Settings → Resources), rồi chạy lại mục 1 — các bước đã xong được bỏ qua"
+    return $false
+}
 function Build-Up {
     if (-not (Check-Ports)) { return $false }
     Step "Tải image (postgres, ScopeWeaver)"
     if (-not (Dc pull postgres scopeweaver)) { Warn "Không tải được image — dùng bản đã có nếu có" }
     if ($env:MC_SKIP_BUILD -ne "1") {
-        Step "Build image MythCrawl (lần đầu ~5–10 phút)"
-        if (-not (Dc build mythcrawl)) { Bad "Build thất bại (mạng? ổ đĩa đầy? Docker Desktop → Settings → Resources)"; return $false }
+        if (-not (Build-MythCrawl)) { return $false }
     }
     Step "Khởi động stack"
     if (-not (Dc up -d)) { Bad "docker compose up lỗi — xem thông báo phía trên (trùng cổng → sửa deploy\.env)"; return $false }

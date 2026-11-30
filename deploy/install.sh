@@ -128,12 +128,26 @@ make_config() {
 }
 
 # ------------------------------------------------------------------ build / run / checks
+build_mythcrawl() {
+  # Pull the ~900MB base image first: `docker pull` retries/resumes layers, a build interrupted mid-download does not
+  local from i; from="$(awk '/^FROM /{print $2; exit}' "$REPO/Dockerfile")"
+  step "Tải image nền $from (~900MB, lần đầu lâu; mạng rớt thì tự thử lại)"
+  for i in 1 2 3 4 5; do
+    docker pull "$from" && break
+    warn "Tải lỗi (lần $i/5) — thử lại sau 15 giây..."; sleep 15
+  done
+  step "Build image MythCrawl (~2–5 phút)"
+  dc build mythcrawl && return 0
+  warn "Build lỗi — xóa cache build có thể đã hỏng (mạng rớt giữa chừng) rồi thử lại"
+  docker builder prune -f >/dev/null
+  dc build mythcrawl && return 0
+  bad "Build thất bại. Kiểm tra mạng, dung lượng ổ đĩa, rồi chạy lại mục 1 — các bước đã xong được bỏ qua"; return 1
+}
 build_up() {
   step "Tải image (postgres, ScopeWeaver)"
   dc pull postgres scopeweaver || warn "Không tải được image — sẽ dùng bản đã có nếu có"
   if [[ "${MC_SKIP_BUILD:-0}" != "1" ]]; then
-    step "Build image MythCrawl (lần đầu ~5–10 phút)"
-    dc build mythcrawl || { bad "Build thất bại"; return 1; }
+    build_mythcrawl || return 1
   fi
   step "Khởi động stack"
   dc up -d || { bad "docker compose up lỗi (xem thông báo phía trên; trùng cổng → đổi ROLE_PORTS_HOST/CONSOLE_PORT trong .env)"; return 1; }
