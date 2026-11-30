@@ -43,7 +43,9 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
 
 ## Procedure
 
-1. `session_status`; then `start_session` (pass `target_url` / `roles` only if the task specifies them). If a session
+1. `session_status`; then `start_session` **with no arguments**: target, scope hosts and roles are the ones the user
+   saved in the MythCrawl console (/ui) — do not pass `target_url` / `roles` unless the user explicitly asks for a
+   different target or a subset of roles. Read `target` and `scope_hosts` from the result and stay inside them. If a session
    is already active it is reused — never pass `restart=true` unless the user asked to start over (other workers may
    be using it). If a role is not authenticated, report the message for that role and continue with the others.
    In a multi-worker task, take one role (or one gap list) per worker instead of all doing the same role.

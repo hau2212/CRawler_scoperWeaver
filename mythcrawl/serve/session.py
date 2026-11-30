@@ -221,7 +221,9 @@ class CrawlSession:
                 raise SessionError("No crawl configuration yet — open the MythCrawl console (http://localhost:8765/ui) "
                                    "and save target + roles first.")
             data = self.base_config.model_dump()
-            if target_url:
+            configured = str(data.get("target_url") or "").rstrip("/")
+            if target_url and target_url.rstrip("/") != configured:
+                # a different application: the console's scope list belongs to the configured target, not this one
                 data["target_url"] = target_url
                 data["scope_hosts"] = list(extra_scope_hosts or [])
             elif extra_scope_hosts:
@@ -371,7 +373,8 @@ class CrawlSession:
         if not self.roles or self.config is None:
             return {"active": False}
         return {
-            "active": True, "target": self.config.target_url, "started_at": self.started_at,
+            "active": True, "target": self.config.target_url, "scope_hosts": list(self.config.scope_hosts),
+            "started_at": self.started_at,
             "roles": [{"role": k, "authenticated": h.auth_ok, "egress_port": h.port,
                        "requests": len(h.capture.records) if h.capture else 0,
                        "swept": h.run is not None} for k, h in self.roles.items()],

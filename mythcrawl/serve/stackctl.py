@@ -144,15 +144,16 @@ def sw_status(agent: str = "pentest") -> Tuple[bool, List[str]]:
 
 
 def crawl_prompt(form: Dict[str, Any], note: str = "") -> str:
-    target = form.get("target_url", "")
-    roles = ", ".join(r.get("label", "") for r in form.get("roles") or []) or "(theo cấu hình)"
-    host = urlparse(target).hostname or target
+    """Crawl instruction for the agent. Target/scope/roles are NOT spelled out as parameters: the agent must call
+    start_session without arguments so the configuration saved in the console (/ui) is what runs."""
     parts = [
         "Gọi Skill crawl-api-roles trước, rồi làm đúng quy trình trong skill. Chỉ kiểm kê API — không thử lỗ hổng, "
         "không khai thác.",
-        f"Mục tiêu: {target} — dùng các role đã cấu hình sẵn trong MythCrawl ({roles}).",
-        "1. start_session (không restart nếu phiên đang chạy), xác nhận các role đã đăng nhập; role nào chưa thì báo "
-        "nguyên văn lỗi và tiếp tục với role khác.",
+        "Mục tiêu, scope và các role: dùng ĐÚNG cấu hình tôi đã lưu trong MythCrawl console (/ui). Gọi start_session "
+        "KHÔNG truyền target_url / roles / extra_scope_hosts. Đọc target và scope_hosts trong kết quả, báo lại cho tôi, "
+        "và chỉ làm việc trong các host đó.",
+        "1. session_status rồi start_session (không restart nếu phiên đang chạy với cấu hình hiện tại), xác nhận các role "
+        "đã đăng nhập; role nào chưa thì báo nguyên văn lỗi và tiếp tục với role khác.",
         "2. crawl_sweep cho từng role (max_minutes=10), quyền cao trước.",
         "3. get_gaps và xử lý từng mục: mở các route chưa mở, xử lý form bằng giá trị hợp lý, gọi GET các API chỉ thấy "
         "trong JS (thay {id} bằng id thật lấy từ response), theo chuỗi API từ id/link trong response.",
@@ -162,9 +163,9 @@ def crawl_prompt(form: Dict[str, Any], note: str = "") -> str:
         "reject_held_request. Không bao giờ gửi đổi mật khẩu, xóa, thanh toán, đăng ký/hủy, gửi tin nhắn/email.",
         "6. Với role quyền thấp: thử GET các endpoint chỉ role cao gọi được để ghi nhận reached/denied.",
         "7. Lặp get_gaps tới khi không còn mục làm được hoặc 2 lượt liên tiếp không có API mới.",
-        "8. get_report, rồi tóm tắt bằng tiếng Việt: số API theo role, độ phủ, API đáng chú ý tìm thêm ngoài sweep, "
-        "request ghi đã gửi/từ chối, kết quả Tag audit, đường dẫn Excel, những gì còn thiếu kèm lý do.",
-        f"Chỉ làm việc với {host} và các host trong scope; mọi request phải đi qua tool mcp__mythcrawl__*.",
+        "8. get_report, rồi tóm tắt bằng tiếng Việt: target và scope đã dùng, số API theo role, độ phủ, API đáng chú ý "
+        "tìm thêm ngoài sweep, request ghi đã gửi/từ chối, kết quả Tag audit, đường dẫn Excel, những gì còn thiếu kèm lý do.",
+        "Mọi request phải đi qua tool mcp__mythcrawl__*; không dùng Bash/curl tới target.",
     ]
     if note.strip():
         parts.append("Ghi chú thêm của người dùng: " + note.strip())

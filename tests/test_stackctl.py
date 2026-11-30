@@ -45,7 +45,7 @@ def test_start_crawl_sends_prompt_only_with_llm(sw, monkeypatch) -> None:
     assert conv["agent_key"] == "pentest" and "app.example.com" in conv["title"]
     msg = conv["msgs"][0]
     assert msg == res["prompt"]
-    assert "crawl-api-roles" in msg and "admin, user" in msg and "bỏ qua /reports" in msg
+    assert "crawl-api-roles" in msg and "KHÔNG truyền target_url" in msg and "bỏ qua /reports" in msg
     assert "mcp__mythcrawl__" in msg
 
 

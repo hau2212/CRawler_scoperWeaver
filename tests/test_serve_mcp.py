@@ -45,6 +45,7 @@ def _free_ports(n: int) -> int:
 def _write_config(path: Path, base_url: str) -> None:
     path.write_text(yaml.safe_dump({
         "target_url": base_url,
+        "scope_hosts": ["api.lab.invalid"],
         "budget": {"max_time_seconds": 40, "max_states": 20, "max_actions": 50, "max_depth": 3,
                    "baseline_polling_seconds": 1.0, "action_settle_ms": 250},
         "coverage": {"max_rounds": 2},
@@ -115,6 +116,10 @@ async def test_serve_over_mcp_agent_loop(tmp_path: Path) -> None:
                 assert all(r["authenticated"] for r in tl["roles"]), tl
                 again = await _call(s, "start_session")          # a second worker must not tear it down
                 assert again["already_active"] is True and len(again["roles"]) == 2
+                assert "api.lab.invalid" in again["scope_hosts"]
+                # an agent echoing the configured target must not drop the scope saved in the console
+                re = await _call(s, "start_session", target_url=base + "/", restart=True)
+                assert "api.lab.invalid" in re["scope_hosts"] and all(r["authenticated"] for r in re["roles"]), re
 
                 sweep = await _call(s, "crawl_sweep", role="admin", max_minutes=0.7)
                 assert sweep["live_endpoints"] >= 6, sweep

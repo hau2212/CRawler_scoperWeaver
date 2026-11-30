@@ -44,8 +44,10 @@ def build_mcp(session: CrawlSession) -> MCPServer:
 
     @mcp.tool(description="Start (or restart) a crawl session: opens one browser per role, logs each role in "
                           "(script / saved session / pasted token — credentials never pass through you), and opens "
-                          "one tagged egress port per role. target_url and roles are optional overrides of the "
-                          "server config; extra_scope_hosts adds API hosts. If a compatible session is already "
+                          "one tagged egress port per role. Target, scope hosts and roles come from the configuration "
+                          "the user saved in the MythCrawl console (/ui): call it WITHOUT arguments unless the user "
+                          "explicitly asks for another target or a subset of roles. The result lists target and "
+                          "scope_hosts. extra_scope_hosts only adds hosts. If a compatible session is already "
                           "running (another worker started it) it is reused — pass restart=true only to start over.")
     @_guard
     async def start_session(target_url: Optional[str] = None, roles: Optional[List[str]] = None,
