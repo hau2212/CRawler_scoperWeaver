@@ -33,11 +33,24 @@ function Refresh-Path {
 function Has($cmd) { return [bool](Get-Command $cmd -ErrorAction SilentlyContinue) }
 
 # ------------------------------------------------------------------ locate the repo
+$MarkFile = Join-Path $env:LOCALAPPDATA "mythcrawl\repo-path.txt"
+function Is-Repo($d) { return ($d -and (Test-Path (Join-Path $d "deploy\docker-compose.yml")) -and (Test-Path (Join-Path $d "mythcrawl"))) }
+function Remember-Repo {
+    New-Item -ItemType Directory -Force (Split-Path $MarkFile) | Out-Null
+    Write-NoBom $MarkFile $script:Repo
+}
 function Find-Repo {
-    if ($PSScriptRoot -and (Test-Path (Join-Path $PSScriptRoot "docker-compose.yml")) -and (Test-Path (Join-Path $PSScriptRoot "..\mythcrawl"))) {
-        $script:Repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path; return $true
+    # 1) the repo this script lives in  2) the last install (remembered)  3) the current folder or one level below  4) default
+    $cands = @()
+    if ($PSScriptRoot) { $cands += (Join-Path $PSScriptRoot "..") }
+    if (Test-Path $MarkFile) { $cands += (Get-Content $MarkFile -Raw).Trim() }
+    $here = (Get-Location).Path
+    $cands += $here
+    $cands += (Get-ChildItem -Directory $here -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+    $cands += $DefaultDir
+    foreach ($c in $cands) {
+        if (Is-Repo $c) { $script:Repo = (Resolve-Path $c).Path; return $true }
     }
-    if (Test-Path (Join-Path $DefaultDir "deploy\docker-compose.yml")) { $script:Repo = $DefaultDir; return $true }
     return $false
 }
 function Deploy-Dir { return (Join-Path $script:Repo "deploy") }
@@ -112,7 +125,7 @@ function Need-Docker {
 
 function Get-Code {
     if (Find-Repo) {
-        Ok "Repo: $($script:Repo)"
+        Ok "Repo: $($script:Repo)"; Remember-Repo
         if ((Test-Path (Join-Path $script:Repo ".git")) -and (Has "git")) {
             if (Yes "Cập nhật code mới nhất (git pull nhánh $Branch)?") {
                 Push-Location $script:Repo
@@ -134,7 +147,7 @@ function Get-Code {
         if ($LASTEXITCODE -ne 0) { Bad "git clone thất bại (mạng? thư mục đã tồn tại?)"; return $false }
     } elseif (-not (Download-Zip $dir)) { return $false }
     $script:Repo = (Resolve-Path $dir).Path
-    Ok "Đã tải code về $($script:Repo)"
+    Ok "Đã tải code về $($script:Repo)"; Remember-Repo
     return $true
 }
 

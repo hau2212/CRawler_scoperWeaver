@@ -19,10 +19,17 @@ yes()  { local a; read -r -p "$1 [Y/n]: " a; [[ -z "$a" || "$a" =~ ^[YyCc] ]]; }
 rand() { (openssl rand -hex 16 2>/dev/null || head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n'); }
 
 # ------------------------------------------------------------------ locate the repo
+MARK="${XDG_CONFIG_HOME:-$HOME/.config}/mythcrawl/repo-path"
+is_repo() { [[ -n "$1" && -f "$1/deploy/docker-compose.yml" && -d "$1/mythcrawl" ]]; }
+remember_repo() { mkdir -p "$(dirname "$MARK")" && echo "$REPO" > "$MARK"; }
 find_repo() {
-  local here; here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  if [[ -f "$here/docker-compose.yml" && -d "$here/../mythcrawl" ]]; then REPO="$(cd "$here/.." && pwd)"; return 0; fi
-  if [[ -f "$DEFAULT_DIR/deploy/docker-compose.yml" ]]; then REPO="$DEFAULT_DIR"; return 0; fi
+  # 1) the repo this script lives in  2) the last install (remembered)  3) the current folder or one level below  4) default
+  local c cands=("$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)")
+  [[ -f "$MARK" ]] && cands+=("$(cat "$MARK")")
+  cands+=("$PWD" "$PWD"/*/ "$DEFAULT_DIR")
+  for c in "${cands[@]}"; do
+    if is_repo "${c%/}"; then REPO="$(cd "${c%/}" && pwd)"; return 0; fi
+  done
   return 1
 }
 DEPLOY() { echo "$REPO/deploy"; }
@@ -56,7 +63,7 @@ need_docker() {
 
 get_repo() {
   if find_repo; then
-    ok "Repo: $REPO"
+    ok "Repo: $REPO"; remember_repo
     if [[ -d "$REPO/.git" ]] && yes "Cập nhật code mới nhất (git pull nhánh $BRANCH)?"; then
       (cd "$REPO" && git fetch -q origin "$BRANCH" && git checkout -q "$BRANCH" && git pull -q --ff-only origin "$BRANCH") \
         && ok "Đã cập nhật code" || warn "Không cập nhật được (sửa đổi cục bộ?) — dùng code hiện có"
@@ -65,7 +72,7 @@ get_repo() {
   fi
   local dir; dir="$(ask "Thư mục cài đặt" "$DEFAULT_DIR")"
   git clone -q --branch "$BRANCH" "$REPO_URL" "$dir" || { bad "Clone thất bại"; return 1; }
-  REPO="$(cd "$dir" && pwd)"; ok "Đã tải code về $REPO"
+  REPO="$(cd "$dir" && pwd)"; ok "Đã tải code về $REPO"; remember_repo
 }
 
 # ------------------------------------------------------------------ configuration files
