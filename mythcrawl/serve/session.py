@@ -37,6 +37,7 @@ from mythcrawl.network.safety import classify_element_heuristic
 from mythcrawl.network.static_js import StaticJsScanner
 from mythcrawl.output.excel_builder import build_excel_report
 from mythcrawl.serve.egress import EgressMap, RoleEgress
+from mythcrawl.serve import verify as vfy
 from mythcrawl.weaver.bridge import WeaverBridge
 
 SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
@@ -100,6 +101,7 @@ class CrawlSession:
         self.lock = asyncio.Lock()
         self.started_at = ""
         self.sessions_dir = workdir / "sessions"
+        self._soft404_cache: Dict[str, Any] = {}
 
     def forget_saved_sessions(self) -> None:
         """Drop saved browser sessions (credentials may have changed)."""
@@ -160,7 +162,8 @@ class CrawlSession:
         self.egress.write_map(self._egress_map)
 
     def _record_agent_request(self, h: RoleHandle, method: str, url: str, headers: Dict[str, str], body: str,
-                              status: Optional[int], content_type: str, preview: str, label: str) -> CapturedRequest:
+                              status: Optional[int], content_type: str, preview: str, label: str,
+                              trigger: TriggerType = TriggerType.AGENT_REQUEST, phase: str = "weaver") -> CapturedRequest:
         assert h.capture is not None
         parsed = urlparse(url)
         gql = extract_graphql_operation(url, body or "")
@@ -177,8 +180,8 @@ class CrawlSession:
             content_type=headers.get("Content-Type", headers.get("content-type", "")),
             auth_type="session", resource_type="fetch", status_code=status, response_content_type=content_type,
             response_body_preview=preview[:4096], source_page_url=h.page.url if h.page else "",
-            source_element_signature="agent_request", trigger_type=TriggerType.AGENT_REQUEST,
-            human_action_name=label, applied_tags=self._tags(h), crawl_round=0, phase="weaver",
+            source_element_signature="agent_request", trigger_type=trigger,
+            human_action_name=label, applied_tags=self._tags(h), crawl_round=0, phase=phase,
         )
         h.capture._commit_record(rec)
         return rec
@@ -198,6 +201,7 @@ class CrawlSession:
             text = ""
         ctype = resp.headers.get("content-type", "")
         return {"status": resp.status, "content_type": ctype, "body_preview": text[:4000],
+                "_text": text, "_len": len(text),
                 "response_headers": {k: v for k, v in resp.headers.items()
                                      if k.lower() in ("content-type", "location", "set-cookie", "www-authenticate")},
                 "_headers": final_headers}
@@ -240,6 +244,7 @@ class CrawlSession:
             self.logger = JsonlLogger(run_dir / "telemetry.jsonl")
 
             # 1. Egress: one port per role
+            self._soft404_cache = {}
             self._egress_map = EgressMap(scope_hosts=list(cfg.scope_hosts))
             for idx, role in enumerate(selected):
                 port = self.port_base + idx
@@ -409,6 +414,156 @@ class CrawlSession:
                 "next": "call get_gaps(role) to see what the sweep could not handle",
             }
 
+    # ------------------------------------------------------------------ one-call pipeline (T-25)
+
+    async def auto_crawl(self, roles: Optional[List[str]] = None, max_minutes: Optional[float] = None,
+                         sweep: bool = True, verify: bool = True) -> Dict[str, Any]:
+        """Everything deterministic, every role in parallel: static map → UI sweep → bulk GET verification.
+        The agent then only works on what is left (get_gaps)."""
+        if not self.roles or self.config is None:
+            raise SessionError("No active session. Call start_session first.")
+        labels = [r for r in (roles or list(self.roles)) if r in self.roles]
+        unknown = [r for r in (roles or []) if r not in self.roles]
+        if unknown:
+            raise SessionError(f"Unknown role(s) {', '.join(unknown)}. Roles: {', '.join(self.roles)}")
+        skipped = [r for r in labels if not self.roles[r].auth_ok]
+        labels = [r for r in labels if self.roles[r].auth_ok]
+        t0 = time.monotonic()
+        timings: Dict[str, float] = {}
+
+        await asyncio.gather(*(self._static_phase(self.roles[r]) for r in labels))
+        timings["static_map_s"] = round(time.monotonic() - t0, 1)
+
+        sweeps: Dict[str, Any] = {}
+        if sweep:
+            t = time.monotonic()
+            results = await asyncio.gather(*(self.crawl_sweep(r, max_minutes) for r in labels), return_exceptions=True)
+            for r, res in zip(labels, results):
+                sweeps[r] = ({"error": f"{type(res).__name__}: {str(res)[:200]}"} if isinstance(res, BaseException)
+                             else {k: res[k] for k in ("stop_reason", "states_visited", "actions", "live_endpoints")})
+            timings["sweep_s"] = round(time.monotonic() - t, 1)
+
+        verified: Dict[str, Dict[str, Any]] = {r: {"reached": [], "denied": [], "error": [], "absent": 0,
+                                                    "unfillable": []} for r in labels}
+        if verify:
+            t = time.monotonic()
+            for _pass in range(2):  # pass 2 fills {id} with ids harvested by pass 1
+                outs = await asyncio.gather(*(self._verify_role(r) for r in labels))
+                for r, (outcomes, unfillable) in zip(labels, outs):
+                    v = verified[r]
+                    for o in outcomes:
+                        if o.verdict == "absent":
+                            v["absent"] += 1
+                        elif o.verdict in v:
+                            v[o.verdict].append(f"GET {o.template} → {o.status} ({o.source})")
+                    v["unfillable"] = unfillable
+            timings["verify_s"] = round(time.monotonic() - t, 1)
+        timings["total_s"] = round(time.monotonic() - t0, 1)
+
+        per_role = []
+        for r in labels:
+            h = self.roles[r]
+            live = {rec.endpoint_key for rec in h.capture.records
+                    if rec.trigger_type != TriggerType.BACKGROUND_POLLING} if h.capture else set()
+            v = verified[r]
+            per_role.append({
+                "role": r, "endpoints_seen": len(live), "sweep": sweeps.get(r, {}),
+                "verify": {"reached": len(v["reached"]), "denied": len(v["denied"]), "error": len(v["error"]),
+                           "absent": v["absent"]},
+                "reached_examples": v["reached"][:12], "denied_examples": v["denied"][:8],
+                "needs_real_id": v["unfillable"][:15],
+            })
+        map_size = len(set().union(*(self.roles[r].scanner.map_keys() for r in labels if self.roles[r].scanner))) \
+            if labels else 0
+        return {
+            "timings": timings, "static_map_endpoints": map_size, "roles": per_role,
+            "skipped_not_authenticated": skipped,
+            "held_pending": sum(1 for x in self.held.values() if x.status == "pending"),
+            "next": "get_gaps(role) for each role: forms the sweep could not pass, write requests held, endpoints "
+                    "that need a real id (needs_real_id). Work only on those.",
+        }
+
+    async def _static_phase(self, h: RoleHandle) -> None:
+        assert self.config is not None
+        if not h.scanner:
+            return
+        headers = {**h.role.extra_headers, **self._tags(h)}
+        try:
+            await h.scanner.probe_openapi_seeds(self.config.target_url, headers=headers, proxy=h.role.proxy)
+            await h.scanner.fetch_source_maps_http(headers=headers, proxy=h.role.proxy)
+        except Exception as exc:  # the map is a bonus: never fail the run on it
+            if self.logger:
+                self.logger.log("static_phase_error", role=h.role.label, error=str(exc)[:200], level="warning")
+
+    def _seen_get_templates(self, h: RoleHandle) -> set:
+        if not h.capture:
+            return set()
+        return {r.path_template for r in h.capture.records
+                if r.method == "GET" and r.status_code is not None and r.trigger_type != TriggerType.BACKGROUND_POLLING}
+
+    async def _soft404(self, h: RoleHandle, prefix: str) -> Optional[vfy.NotFoundSignature]:
+        if prefix in self._soft404_cache:
+            return self._soft404_cache[prefix]
+        probe = prefix.rstrip("/") + "/" + vfy.PROBE_SEGMENT
+        sig = None
+        try:
+            res = await self._fetch(h, "GET", self._abs(probe), {}, "")
+            if res["status"] not in vfy.ABSENT_STATUSES:
+                sig = vfy.signature_from(res["status"], res["content_type"], res["body_preview"], res["_len"], probe)
+        except Exception:
+            pass
+        self._soft404_cache[prefix] = sig
+        return sig
+
+    async def _verify_role(self, label: str) -> tuple:
+        h = self.roles[label]
+        assert self.config is not None
+        others = [x for k, x in self.roles.items() if k != label and x.capture]
+        map_gets, all_known = set(), set()
+        for x in self.roles.values():
+            if x.scanner:
+                for key in x.scanner.map_keys():
+                    method, _, path = key.partition(" ")
+                    if method in ("GET", "POST", "PUT", "PATCH", "DELETE"):
+                        all_known.add(path)
+                        if method == "GET":
+                            map_gets.add(path)
+            if x.capture:
+                all_known |= {r.path_template for r in x.capture.records
+                              if r.method != "GRAPHQL" and r.trigger_type != TriggerType.BACKGROUND_POLLING}
+        other_gets = set().union(*(self._seen_get_templates(x) for x in others)) if others else set()
+        own_ids = h.capture.get_live_ids() if h.capture else []
+        other_ids = [i for x in others for i in x.capture.get_live_ids()]
+        plan = vfy.plan_for_role(map_gets, other_gets, self._seen_get_templates(h), all_known, own_ids, other_ids)
+        sem = asyncio.Semaphore(8)
+        outcomes: List[vfy.Outcome] = []
+
+        async def one(c: vfy.Candidate) -> None:
+            url = self._abs(c.path)
+            if not self.config.is_host_in_scope(url):
+                return
+            async with sem:
+                try:
+                    sig = await self._soft404(h, vfy.probe_prefix(c.template))
+                    res = await self._fetch(h, "GET", url, {}, "")
+                except Exception:
+                    outcomes.append(vfy.Outcome(c.template, c.path, c.source, None, "error"))
+                    return
+            soft = bool(sig and sig.matches(res["status"], res["content_type"], res["body_preview"], res["_len"], c.path))
+            verdict = vfy.classify_candidate(c, res["status"], res["content_type"], soft)
+            outcomes.append(vfy.Outcome(c.template, c.path, c.source, res["status"], verdict, res["content_type"]))
+            if verdict == "absent":
+                return
+            rec = self._record_agent_request(h, "GET", url, res["_headers"], "", res["status"], res["content_type"],
+                                             res["body_preview"], f"[auto] kiểm chứng ({c.source}) GET {c.template}",
+                                             trigger=TriggerType.GHOST_PROBE, phase="algorithm")
+            if "json" in res["content_type"] and h.capture:
+                h.capture._harvest_live_ids(rec, res["_text"])
+
+        async with h.lock:
+            await asyncio.gather(*(one(c) for c in plan.candidates))
+        return outcomes, plan.unfillable
+
     def gaps(self, role: str) -> Dict[str, Any]:
         h = self._require(role)
         assert self.config is not None
@@ -545,6 +700,8 @@ class CrawlSession:
                                "a human must approve that call."}
         async with h.lock:
             res = await self._fetch(h, method, url, headers, body or "")
+            res.pop("_text", None)
+            res.pop("_len", None)
             self._record_agent_request(h, method, url, res.pop("_headers"), body or "", res["status"],
                                        res["content_type"], res["body_preview"], f"[agent] {method} {urlparse(url).path}")
             return res
@@ -564,6 +721,8 @@ class CrawlSession:
         self._check_scope(x.url)
         async with h.lock:
             res = await self._fetch(h, x.method, x.url, x.headers, x.body)
+            res.pop("_text", None)
+            res.pop("_len", None)
             self._record_agent_request(h, x.method, x.url, res.pop("_headers"), x.body, res["status"],
                                        res["content_type"], res["body_preview"],
                                        f"[đã duyệt] {x.ui_action or x.method + ' ' + urlparse(x.url).path}")

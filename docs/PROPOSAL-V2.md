@@ -118,3 +118,28 @@ có AI + recipe → ≥ 90% tổng operation; lần chạy thứ hai (recipe đ�
 
 Thứ tự khuyên dùng: **T-21 trước** (không có thước đo thì không biết nhanh hơn thật hay không), rồi T-24/T-25 (lợi
 lớn nhất: phần lớn API lấy được trong vài giây không cần bấm), rồi T-23, T-26.
+
+## 8. Kết quả đợt 1 (T-21 + T-24 + T-25, đo 30/11/2026 trong sandbox)
+
+OWASP Juice Shop v20.5.0, 2 role (admin, customer), đáp án 129 API (`deploy/bench/truth/juice-shop.txt`, 60 GET),
+chấm bằng `mythcrawl bench-score`. Không LLM.
+
+| Cách chạy | Thời gian (2 role) | Gọi thật | GET gọi thật | Tính cả bản đồ tĩnh | Tag audit |
+|---|---|---|---|---|---|
+| `scan` cũ (tuần tự, 5 phút/role) | 611 s | 20 (15,5%) | 16/60 (26,7%) | 36 (27,9%) | FAIL (báo động giả*) |
+| `auto --no-sweep` (mới) | **7 s** | 47 (36,4%) | 46/60 (76,7%) | **96 (74,4%)** | PASS |
+| `auto` 5 phút/role, song song (mới) | 313 s | **51 (39,5%)** | **47/60 (78,3%)** | **96 (74,4%)** | PASS |
+
+App lab: `auto` 29 s cho 2 role (cũ 85 s), GET 10/10 cho cả hai role (customer cũ 7/10), tag audit PASS.
+
+\* Hai role gửi cùng cookie giao diện trước đăng nhập (`welcomebanner_status=dismiss`) → bị tính là "dùng chung phiên".
+Đã sửa: dấu vân tay phiên chỉ tính Authorization + cookie dạng phiên.
+
+Đọc kết quả:
+- Bản đồ tĩnh mới (đọc lời gọi `http.get/post/put/delete`, `fetch`, `axios`, `$.ajax`, nối biến `this.host + "/x"`)
+  một mình đã lấy 89/129 API trong 0,1 s trên bundle 1,3 MB; regex cũ chỉ ra 34 mục và luôn đoán GET.
+- Sweep UI 5 phút thêm rất ít so với bản đồ + kiểm chứng → ưu tiên tiếp theo là T-26 (AI viết recipe cho form/luồng
+  ghi) và T-23 (engine song song) thay vì tăng thời gian sweep.
+- Còn thiếu (33/129): gần hết là PUT/DELETE/POST của REST tự sinh mà giao diện không gọi — cố ý không tự gửi
+  (capture_only); 7 GET cần dữ liệu tạo trước (Complaints, PrivacyRequests, SecurityAnswers...).
+- Kiểm chứng hàng loạt không bao giờ gửi GET có dạng hành động (delete, reset, change, cancel, checkout, logout...).

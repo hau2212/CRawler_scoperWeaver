@@ -154,14 +154,16 @@ def crawl_prompt(form: Dict[str, Any], note: str = "") -> str:
         "và chỉ làm việc trong các host đó.",
         "1. session_status rồi start_session (không restart nếu phiên đang chạy với cấu hình hiện tại), xác nhận các role "
         "đã đăng nhập; role nào chưa thì báo nguyên văn lỗi và tiếp tục với role khác.",
-        "2. crawl_sweep cho từng role (max_minutes=10), quyền cao trước.",
-        "3. get_gaps và xử lý từng mục: mở các route chưa mở, xử lý form bằng giá trị hợp lý, gọi GET các API chỉ thấy "
-        "trong JS (thay {id} bằng id thật lấy từ response), theo chuỗi API từ id/link trong response.",
+        "2. auto_crawl() MỘT lần (không tham số): bản đồ API tĩnh + sweep UI mọi role song song + kiểm chứng GET hàng "
+        "loạt cho từng role. Không làm tay lại những gì nó đã làm.",
+        "3. get_gaps từng role và chỉ xử lý phần còn lại: form sweep không qua được, route chưa mở, API cần id thật "
+        "(needs_real_id: lấy id từ UI/response), theo chuỗi API từ id/link trong response. Tìm được GET mới thì gọi "
+        "auto_crawl(sweep=false) để kiểm chứng cho mọi role.",
         "4. Nếu sau đăng nhập bị chuyển vào trang bắt buộc (khảo sát, đổi mật khẩu, thông báo...) thì KHÔNG gửi gì ở "
         "đó; thử navigate thẳng tới các menu/route khác và báo lại.",
         "5. Request ghi bị giữ: chỉ gọi send_held_request khi nó mở ra API mới và vô hại, ghi rõ lý do; còn lại "
         "reject_held_request. Không bao giờ gửi đổi mật khẩu, xóa, thanh toán, đăng ký/hủy, gửi tin nhắn/email.",
-        "6. Với role quyền thấp: thử GET các endpoint chỉ role cao gọi được để ghi nhận reached/denied.",
+        "6. Kiểm tra chéo role (role thấp thử GET của role cao) đã do auto_crawl làm; chỉ báo lại kết quả.",
         "7. Lặp get_gaps tới khi không còn mục làm được hoặc 2 lượt liên tiếp không có API mới.",
         "8. get_report, rồi tóm tắt bằng tiếng Việt: target và scope đã dùng, số API theo role, độ phủ, API đáng chú ý "
         "tìm thêm ngoài sweep, request ghi đã gửi/từ chối, kết quả Tag audit, đường dẫn Excel, những gì còn thiếu kèm lý do.",

@@ -81,9 +81,9 @@ mọi request ──► Burp :8080 trên máy host ── Logger++ ──► Ela
 **Cài bằng script (khuyên dùng)** — menu, chọn **1** là tự làm hết (kiểm tra/cài Docker, tải code, tạo `.env` với
 mật khẩu ngẫu nhiên, tạo config, build, chạy, đợi bootstrap, kiểm tra), chọn **2** để kiểm tra & chẩn đoán lỗi:
 - Windows, máy mới: mở PowerShell, dán 2 dòng
-  `iwr https://raw.githubusercontent.com/hau2212/CRawler_scoperWeaver/claude/zealous-feynman-pb9401/deploy/install.ps1 -OutFile $env:TEMP\mc-install.ps1`
-  rồi `powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\mc-install.ps1`
-- Windows, đã có repo: bấm đúp `deploy\install.cmd`
+  `iwr https://raw.githubusercontent.com/hau2212/CRawler_scoperWeaver/claude/zealous-feynman-pb9401/deploy/install.ps1 -OutFile $env:TEMP\\mc-install.ps1`
+  rồi `powershell -NoProfile -ExecutionPolicy Bypass -File $env:TEMP\\mc-install.ps1`
+- Windows, đã có repo: bấm đúp `deploy\\install.cmd`
 - Linux/macOS: `bash deploy/install.sh` (máy mới: tải `deploy/install.sh` bằng curl rồi `bash install.sh`)
 - Chạy thẳng một mục: `install.cmd 2` / `bash install.sh 2`
 
@@ -276,6 +276,25 @@ mythcrawl weaver-serve --api-keys team-key-1 --port 8088
 Với target thật của khách hàng, hỏi trước khi gửi nội dung trang cho LLM bên ngoài. Nên dùng LLM tự host.
 """),
     ("Chạy & theo dõi", """
+**Cách nhanh nhất (v2, không cần AI):**
+```bash
+mythcrawl auto -c config.yaml --no-sweep      # vài giây: bản đồ API tĩnh + kiểm chứng GET cho mọi role
+mythcrawl auto -c config.yaml --minutes 5     # + sweep UI các role SONG SONG (5 phút/role, chạy cùng lúc)
+mythcrawl auto -c config.yaml --burp http://127.0.0.1:8080
+```
+`auto` làm 3 tầng: (1) **bản đồ tĩnh** — đọc lời gọi API trong JS (`http.get/post`, `fetch`, `axios`, `$.ajax`) kèm
+method thật, nối biến (`this.host + "/x"`), đọc source map, dò OpenAPI; (2) **sweep UI** mọi role cùng lúc; (3) **kiểm
+chứng hàng loạt** — mỗi GET trong bản đồ và của role khác được gửi 1 lần cho từng role qua đúng cổng/phiên của role,
+`{id}` điền bằng id thật lấy từ response → tới được / bị chặn (401/403) / không tồn tại. Không gửi GET có dạng hành
+động (delete, reset, change, cancel, logout...). Trong ScopeWeaver, agent gọi tool `auto_crawl` một lần rồi chỉ xử lý
+phần còn thiếu (`get_gaps`).
+
+**Đo độ phủ** trên app có đáp án (crAPI, Juice Shop, app lab — xem `deploy/bench/README.md`):
+```bash
+mythcrawl bench-score output/auto/run-… -t deploy/bench/truth/juice-shop.txt --missing
+```
+
+**Cách cũ (một role một lần, từng bước):**
 ```bash
 mythcrawl scan -c config.yaml                 # thuật toán + Weaver (nếu bật trong file)
 mythcrawl scan -c config.yaml --no-llm        # chỉ thuật toán
@@ -384,6 +403,8 @@ File `output/mythcrawl_report.xlsx` gồm 8 sheet:
 | `mythcrawl setup [--check] [--with-deps]` | Cài / kiểm tra trình duyệt |
 | `mythcrawl demo [--weaver mock/off/URL] [--burp URL] [--headed]` | Demo trên app lab có sẵn |
 | `mythcrawl init [-o file] [--from file]` | Cấu hình từng bước, lưu YAML, chạy luôn |
+| `mythcrawl auto -c file [--no-sweep] [--minutes N] [--burp URL]` | v2: bản đồ tĩnh + sweep song song + kiểm chứng GET hàng loạt |
+| `mythcrawl bench-score <run_dir> -t <đáp án>` · `bench-truth <openapi/server.ts> -o file` | Chấm độ phủ theo đáp án / sinh đáp án |
 | `mythcrawl scan -c file [--no-llm] [--burp URL] [--headed] [--probe-ghosts] [--rounds N]` | Chạy từ file |
 | `mythcrawl scan -u URL [-H "Header: v"] [--cookie "k=v"]` | Quét nhanh 1 URL |
 | `mythcrawl login -c file --role R` | Đăng nhập thủ công (SSO/MFA), lưu phiên |

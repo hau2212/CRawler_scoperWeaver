@@ -668,6 +668,99 @@ def sw_crawl_cmd(
         console.print(res["prompt"], highlight=False, markup=False)
 
 
+@app.command("auto")
+def auto_cmd(
+    config: Path = typer.Option(..., "-c", "--config", help="File config YAML"),
+    out: Path = typer.Option(Path("./output/auto"), "-o", "--out"),
+    minutes: Optional[float] = typer.Option(None, "--minutes", help="Ngân sách sweep UI mỗi role (phút)"),
+    no_sweep: bool = typer.Option(False, "--no-sweep", help="Chỉ bản đồ tĩnh + kiểm chứng (không bấm UI)"),
+    burp: Optional[str] = typer.Option(None, "--burp", help="Đẩy traffic qua Burp, vd http://127.0.0.1:8080"),
+    headed: bool = typer.Option(False, "--headed"),
+) -> None:
+    """Pipeline nhanh không cần AI: bản đồ API tĩnh → sweep UI các role SONG SONG → kiểm chứng GET hàng loạt → Excel."""
+    import asyncio as _asyncio
+    import json as _json
+
+    from mythcrawl.config import load_config
+    from mythcrawl.serve.session import CrawlSession
+
+    cfg = load_config(config)
+    if burp:
+        cfg.upstream_proxy = burp
+    if headed:
+        cfg.headless = False
+    out.mkdir(parents=True, exist_ok=True)
+
+    async def run() -> None:
+        sess = CrawlSession(cfg, workdir=out)
+        started = await sess.start()
+        for r in started["roles"]:
+            mark = "✓" if r["authenticated"] else "✗"
+            console.print(f"{mark} {r['role']}: {r['message']}", highlight=False, markup=False)
+        try:
+            res = await sess.auto_crawl(max_minutes=minutes, sweep=not no_sweep)
+            rep = await sess.report()
+        finally:
+            await sess.stop()
+        tbl = Table(title=f"auto · bản đồ tĩnh {res['static_map_endpoints']} API · {res['timings']}")
+        for col in ("Role", "API thấy", "Sweep", "Kiểm chứng: tới được", "bị chặn", "lỗi", "không tồn tại", "cần id thật"):
+            tbl.add_column(col)
+        for r in res["roles"]:
+            v, sw = r["verify"], r["sweep"]
+            tbl.add_row(r["role"], str(r["endpoints_seen"]),
+                        f"{sw.get('live_endpoints', '-')} API / {sw.get('actions', '-')} thao tác" if sw else "-",
+                        str(v["reached"]), str(v["denied"]), str(v["error"]), str(v["absent"]),
+                        str(len(r["needs_real_id"])))
+        console.print(tbl)
+        console.print(f"Tag audit: {'PASS' if rep['tag_audit']['passed'] else 'FAIL'} {rep['tag_audit']} · Excel: {rep['excel']}",
+                      highlight=False, markup=False)
+        (Path(rep["excel"]).parent / "auto_summary.json").write_text(
+            _json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    _asyncio.run(run())
+
+
+@app.command("bench-score")
+def bench_score_cmd(
+    run_dir: Path = typer.Argument(..., help="Thư mục kết quả một lần chạy (có role_endpoints_*.json)"),
+    truth: Path = typer.Option(..., "--truth", "-t", help="Đáp án: OpenAPI .json, danh sách 'METHOD /path' .txt, hoặc server.ts"),
+    show_missing: bool = typer.Option(False, "--missing", help="In các API trong đáp án chưa tìm thấy"),
+    json_out: Optional[Path] = typer.Option(None, "--json", help="Ghi điểm ra file JSON"),
+) -> None:
+    """Chấm điểm một lần chạy theo đáp án: tỉ lệ API tìm được (recall) theo role, GET, thời gian."""
+    import json as _json
+
+    from mythcrawl.bench.score import load_truth, score_run
+
+    keys = load_truth(truth)
+    rows = score_run(run_dir, keys)
+    table = Table(title=f"Benchmark · {truth.name} · {len(keys)} API trong đáp án")
+    for col in ("Role", "Gọi thật", "Recall", "+ bản đồ tĩnh", "GET gọi thật", "Ngoài đáp án", "Thời gian"):
+        table.add_column(col)
+    for r in rows:
+        table.add_row(r.name, f"{r.observed_hit}/{r.truth}", f"{r.observed_recall}%", f"{r.mapped_hit} ({r.mapped_recall}%)",
+                      f"{r.get_observed_hit}/{r.get_truth} ({r.get_recall}%)", str(len(r.extras)),
+                      f"{r.seconds:.0f}s" if r.seconds is not None else "")
+    console.print(table)
+    if show_missing:
+        console.print("[bold]Chưa tìm thấy:[/bold] " + ", ".join(rows[-1].missing), highlight=False)
+    if json_out:
+        json_out.write_text(_json.dumps([r.as_dict() for r in rows], indent=2, ensure_ascii=False), encoding="utf-8")
+
+
+@app.command("bench-truth")
+def bench_truth_cmd(
+    source: Path = typer.Argument(..., help="OpenAPI .json, hoặc file Express (.ts/.js) khai báo route"),
+    out: Path = typer.Option(..., "-o", "--out"),
+) -> None:
+    """Sinh file đáp án 'METHOD /path' từ OpenAPI hoặc mã nguồn Express."""
+    from mythcrawl.bench.score import load_truth
+
+    keys = sorted(load_truth(source), key=lambda k: (k.split()[1], k))
+    out.write_text(f"# generated from {source.name}\n" + "\n".join(keys) + "\n", encoding="utf-8")
+    console.print(f"✓ {len(keys)} API → {out}")
+
+
 @app.command("demo")
 def demo_cmd(
     weaver: str = typer.Option("mock", "--weaver", help="mock (mặc định) | off | URL Weaver gateway thật"),

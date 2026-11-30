@@ -29,5 +29,12 @@ docker run -d --name juice-shop -p 127.0.0.1:3002:3000 bkimminich/juice-shop
 - VAmPI: `docker run -d -p 127.0.0.1:5005:5000 erev0s/vampi` (OpenAPI ở `/openapi.json` theo tài liệu VAmPI)
 
 ## Chấm điểm
-T-21 thêm lệnh chấm: so API trong Excel với đáp án → recall theo role, thời gian, số lượt LLM, tag audit.
+```bash
+mythcrawl auto -c juice.yaml -o output/bench --minutes 5
+mythcrawl bench-score output/bench/run-<...> -t deploy/bench/truth/juice-shop.txt --missing
+```
+Đáp án có sẵn: `truth/juice-shop.txt` (v20.5.0), `truth/crapi.txt`, `truth/lab.txt`. Sinh lại:
+`mythcrawl bench-truth server.ts -o truth/juice-shop.txt` hoặc `mythcrawl bench-truth crapi-openapi-spec.json -o ...`.
+
+Docker Hub báo 429 (giới hạn lượt tải)? Kéo qua mirror của Google: `docker pull mirror.gcr.io/bkimminich/juice-shop`.
 Ghi kết quả mỗi lần chạy vào `docs/tasks/T-21-benchmark-v2.md` (mục Nhật ký) để cả nhóm so sánh.

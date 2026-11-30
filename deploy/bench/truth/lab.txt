@@ -1,0 +1,17 @@
+# MythCrawl lab app (mythcrawl/lab/server.py) — hand-written. Background polling (/api/heartbeat) and GraphQL excluded.
+GET    /api/auth/me
+GET    /api/products
+GET    /api/products/{id}
+PUT    /api/products/{id}
+GET    /api/reports/monthly
+GET    /api/reports/monthly/daily
+GET    /api/reports/summary
+GET    /api/internal/audit-export
+GET    /api/staff/audit-log
+GET    /api/admin/users
+DELETE /api/admin/users/{id}
+GET    /api/admin/settings
+POST   /api/auth/login
+POST   /api/auth/logout
+POST   /api/orders
+POST   /api/vouchers/apply

@@ -62,10 +62,25 @@ def detect_auth_type(headers: Dict[str, str]) -> str:
     return "none"
 
 
+# Cookies that can carry a login session. Short preference cookies (welcomebanner_status=dismiss, lang=en, theme)
+# are identical for every role before login and must not be mistaken for a shared session.
+_SESSION_COOKIE_NAME_RE = re.compile(r"sess|sid|token|auth|jwt|login|identity|remember|\.aspnet|jsession|phpsess|connect",
+                                     re.IGNORECASE)
+
+
+def _session_cookies(cookie_header: str) -> str:
+    keep = []
+    for part in cookie_header.split(";"):
+        name, _, value = part.strip().partition("=")
+        if name and (_SESSION_COOKIE_NAME_RE.search(name) or len(value) >= 16):
+            keep.append(f"{name}={value}")
+    return "; ".join(sorted(keep))
+
+
 def session_fingerprint(headers: Dict[str, str]) -> str:
-    """Short, non-reversible hash of the session material actually sent (cookie + authorization)."""
+    """Short, non-reversible hash of the session material actually sent (authorization + session-like cookies)."""
     low = {k.lower(): v for k, v in headers.items()}
-    material = "|".join([low.get("authorization", ""), low.get("cookie", "")]).strip("|")
+    material = "|".join([low.get("authorization", ""), _session_cookies(low.get("cookie", ""))]).strip("|")
     if not material:
         return ""
     return hashlib.sha256(material.encode("utf-8", "ignore")).hexdigest()[:12]

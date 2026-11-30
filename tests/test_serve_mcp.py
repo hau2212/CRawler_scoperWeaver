@@ -121,8 +121,13 @@ async def test_serve_over_mcp_agent_loop(tmp_path: Path) -> None:
                 re = await _call(s, "start_session", target_url=base + "/", restart=True)
                 assert "api.lab.invalid" in re["scope_hosts"] and all(r["authenticated"] for r in re["roles"]), re
 
-                sweep = await _call(s, "crawl_sweep", role="admin", max_minutes=0.7)
-                assert sweep["live_endpoints"] >= 6, sweep
+                auto = await _call(s, "auto_crawl", max_minutes=0.7)   # every role, in parallel, + bulk verify
+                by = {r["role"]: r for r in auto["roles"]}
+                assert by["admin"]["sweep"]["live_endpoints"] >= 6, auto
+                assert by["admin"]["verify"]["reached"] >= 1, auto
+                # the customer was sent admin-only GETs and got denied: role matrix evidence without the agent
+                assert any("/api/admin/users" in x for x in by["customer"]["denied_examples"]), auto
+                assert auto["static_map_endpoints"] >= 10 and auto["timings"]["total_s"] < 120
 
                 gaps = await _call(s, "get_gaps", role="admin")
                 voucher_gap = next(g for g in gaps["flagged_by_algorithm"] if "Áp dụng mã" in g["element"])

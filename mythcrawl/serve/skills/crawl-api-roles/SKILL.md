@@ -18,7 +18,8 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
 | Tool | Use |
 |---|---|
 | `mcp__mythcrawl__start_session(target_url?, roles?, extra_scope_hosts?)` | Opens one logged-in browser + one tagged egress port per role. Credentials live in MythCrawl's config — never ask for or handle passwords/tokens. |
-| `mcp__mythcrawl__crawl_sweep(role, max_minutes?)` | Fast deterministic sweep of the whole UI for a role. Always first. |
+| `mcp__mythcrawl__auto_crawl(roles?, max_minutes?)` | **Always first.** One call does all deterministic work for every role in parallel: static API map (JS call sites with real methods, source maps, OpenAPI), UI sweep, bulk GET verification per role (reached / denied / absent, `{id}` filled with real ids). |
+| `mcp__mythcrawl__crawl_sweep(role, max_minutes?)` | Re-sweep one role only (e.g. after the user changed something). `auto_crawl` already did it. |
 | `mcp__mythcrawl__get_gaps(role)` | What the sweep could not do + endpoints only seen in JS/OpenAPI + pending held writes. Your work queue. |
 | `mcp__mythcrawl__page_snapshot / navigate / click / fill_form` | Drive the role's browser precisely. |
 | `mcp__mythcrawl__http_request(role, method, url, headers?, body?)` | Direct request as the role (GET/HEAD/OPTIONS are sent; other methods are held). |
@@ -49,8 +50,11 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
    is already active it is reused — never pass `restart=true` unless the user asked to start over (other workers may
    be using it). If a role is not authenticated, report the message for that role and continue with the others.
    In a multi-worker task, take one role (or one gap list) per worker instead of all doing the same role.
-2. Roles in privilege order (highest first). For each role:
-   1. `crawl_sweep(role, max_minutes=10)`.
+2. `auto_crawl()` once (no arguments: every role, in parallel). Read per role `verify` counts and
+   `needs_real_id`. Do NOT repeat by hand what it already did: every GET of the map and of other roles has been
+   sent for every role (rule 3 below is already covered by it).
+3. Roles in privilege order (highest first). For each role:
+   1. (sweep already done by `auto_crawl`)
    2. `get_gaps(role)` and work the queue:
       - **flagged_by_algorithm** (forms that did not submit, skipped buttons): `navigate(page_url)` →
         `page_snapshot` → open the dialog/tab if needed (`click`) → `fill_form` with values that satisfy the
@@ -58,20 +62,19 @@ This skill inventories APIs only. No vulnerability testing, injection, brute for
         If `new_requests` is empty, `page_snapshot` again, read the validation message, adjust, retry (max 3).
       - **unopened_routes**: `navigate` to each, `page_snapshot`, click the main actions (tabs, filters, detail).
       - **map_only_endpoints**:
-        - GET without parameters → `http_request(role, "GET", path)`.
-        - Path with `{id}` → find a real id first (list endpoints, earlier responses), then GET with it.
+        - GET without parameters → already sent by `auto_crawl`; only retry if it needs query parameters.
+        - Path with `{id}` listed in `needs_real_id` → find a real id first (open the UI list, earlier responses), then GET with it.
         - Non-GET → prefer reaching it through the UI; otherwise build the body from what the JS/OpenAPI shows
           and `http_request` it (it will be held) — then decide per rule 3.
       - **held_pending**: decide send or reject per rule 3.
    3. **Follow API chains**: whenever a response contains ids, `*_id`, `href`, `links`, `next`, nested resource
       names → call the related GET endpoints (detail, children, next page). New endpoints matter; repeated ones don't.
    4. Repeat `get_gaps` until nothing actionable is left or two passes add no new endpoint (`list_endpoints` count).
-3. For lower roles, additionally try **GET** endpoints that only a higher role reached
-   (`list_endpoints` shows per-role status) with `http_request` as the lower role — this records reached/denied
-   (401/403) for the role matrix. GET only.
-4. If Burp MCP is connected, `get_proxy_http_history_regex` with `X-Role-Tag: <role>` to confirm Burp recorded the
+4. Cross-role GET checks (lower role trying what a higher role reached) are done by `auto_crawl`; after you found
+   new GET endpoints yourself, call `auto_crawl(sweep=false)` to verify them for every role in one call.
+5. If Burp MCP is connected, `get_proxy_http_history_regex` with `X-Role-Tag: <role>` to confirm Burp recorded the
    traffic; mention any gap.
-5. `get_report()`.
+6. `get_report()`.
 
 ## Final answer (in the user's language)
 

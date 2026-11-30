@@ -200,6 +200,7 @@ class TraversalEngine:
                 headers={**self.role.extra_headers, **self.config.tag_headers_for_role(self.role)},
                 proxy=self.config.proxy_for_role(self.role),
             )
+            await self._fetch_source_maps()
 
         # 3. Coverage loop: round 1 = normal crawl from entry URLs; next rounds = routes / endpoints from the
         #    static map that were not reached yet. Stop when rounds stop yielding new endpoints.
@@ -395,6 +396,16 @@ class TraversalEngine:
         if self.stop_reason == "completed":
             self.stop_reason = phase1_stop
 
+    async def _fetch_source_maps(self) -> None:
+        if not self.static_js_scanner or not self.config.enable_static_js_scan:
+            return
+        added = await self.static_js_scanner.fetch_source_maps_http(
+            headers={**self.role.extra_headers, **self.config.tag_headers_for_role(self.role)},
+            proxy=self.config.proxy_for_role(self.role),
+        )
+        if added:
+            self.logger.log("source_map_endpoints", role=self.role.label, count=len(added))
+
     async def _run_coverage_loop(self, context: BrowserContext, page: Page, entry_urls: List[str]) -> None:
         cov = self.config.coverage
         before = len(self._endpoint_keys())
@@ -417,6 +428,7 @@ class TraversalEngine:
         for round_idx in range(2, cov.max_rounds + 1):
             self.capture.crawl_round = round_idx
             before = len(self._endpoint_keys())
+            await self._fetch_source_maps()  # lazy-loaded chunks seen in the previous round
             seeds = self._next_round_seeds()
             probes = await self._probe_ghost_endpoints(page, round_idx)
             if not seeds and not probes:

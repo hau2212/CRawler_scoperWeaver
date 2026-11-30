@@ -72,6 +72,18 @@ def build_mcp(session: CrawlSession) -> MCPServer:
     async def session_status() -> Dict[str, Any]:
         return session.status()
 
+    @mcp.tool(description="FIRST CALL after start_session. Runs everything deterministic for every role IN PARALLEL "
+                          "in one call: static API map (JS call sites with real methods, source maps, OpenAPI), UI "
+                          "sweep, then bulk verification — every GET endpoint of the map and of the other roles is "
+                          "sent once per role through its own port, {id} filled with real ids from responses — and "
+                          "classified reached / denied / absent. Returns per role counts, examples, and endpoints that "
+                          "still need a real id. Afterwards only work on get_gaps(role). max_minutes = UI sweep "
+                          "budget per role (default from config).")
+    @_guard
+    async def auto_crawl(roles: Optional[List[str]] = None, max_minutes: Optional[float] = None,
+                         sweep: bool = True, verify: bool = True) -> Dict[str, Any]:
+        return await session.auto_crawl(roles, max_minutes, sweep, verify)
+
     @mcp.tool(description="Deterministic full sweep of the UI for one role (menus, tabs, dropdowns, pagination, "
                           "forms with generated data, routes found in JS). Fast and cheap: always run it first for "
                           "every role, then use get_gaps. max_minutes limits this sweep.")
