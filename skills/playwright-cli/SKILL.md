@@ -418,3 +418,40 @@ playwright-cli show --annotate
 * **Tracing** [references/tracing.md](references/tracing.md)
 * **Video recording** [references/video-recording.md](references/video-recording.md)
 * **Inspecting element attributes** [references/element-attributes.md](references/element-attributes.md)
+## ARTEX Browser Runtime Configuration
+
+Before running Playwright CLI, configure the runtime:
+
+```bash
+export TMPDIR="$HOME/pw-tmp"
+export PLAYWRIGHT_MCP_BROWSER=chromium
+# Required for managed ARTEX crawling tasks.
+: "${ARTEX_CRAWL_PROXY:?Missing crawl proxy}"
+: "${ARTEX_CRAWL_SESSION:?Missing crawl session}"
+
+export PLAYWRIGHT_MCP_PROXY_SERVER="$ARTEX_CRAWL_PROXY"
+export PLAYWRIGHT_MCP_PROXY_BYPASS='<-loopback>'
+mkdir -p "$TMPDIR"
+chmod 700 "$TMPDIR"
+```
+
+Runtime requirements:
+
+- Apply these variables in every independent Bash
+  invocation that runs Playwright CLI.
+- For managed crawling, use the exact browser session assigned
+  by ARTEX_CRAWL_SESSION in every Playwright CLI command.
+- Example: playwright-cli -s="$ARTEX_CRAWL_SESSION" snapshot
+- Never substitute another account's proxy or browser session.
+- If the crawl environment is missing, stop and report the error.
+- Do not fall back to port 8081 or another proxy.
+- Close only the assigned browser session when finished.
+- Discover UI elements dynamically using snapshots.
+- Use only operator-approved targets and accounts.
+- Route browser traffic through the ARTEX proxy.
+- Do not bypass authentication or authorization.
+- Do not perform destructive operations or exploitation.
+- Do not expose credentials, cookies, or tokens in reports.
+- Do not modify server permissions or disable isolation.
+- Close the browser session when the task finishes.
+- Report actual errors if browser initialization fails.

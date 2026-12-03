@@ -219,6 +219,10 @@ func New(ctx context.Context, m *Manager, skillDir string, dataDir string, keyDi
 	// that router through Agent bindings and then the global provider, so adding a
 	// first chain to a running task takes effect on its very next LLM call.
 	s.engine.SetAuthoritativeAgentResolver(func(t *Task) (*agent.Planner, *agent.Worker) {
+		if !s.crawlRuntimeReady(t) {
+			return nil, nil
+		}
+
 		if !s.taskRuntimeAvailable(t, "planner", "worker") {
 			return nil, nil
 		}
@@ -1776,6 +1780,8 @@ func truncateReply(s string) string {
 }
 
 type createTaskReq struct {
+	CrawlSessionID string `json:"crawl_session_id,omitempty"`
+
 	Name                 string   `json:"name,omitempty"` // optional task name; omitted/empty = unnamed
 	CategoryID           *int64   `json:"category_id,omitempty"`
 	Description          string   `json:"description"`
@@ -1858,6 +1864,43 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "invalid task-level intercept rules: "+err.Error())
 		return
 	}
+
+	if strings.HasPrefix(req.Description, crawlTaskPrefix) {
+		writeErr(w, 400, "reserved crawl description marker")
+		return
+	}
+
+	var crawlSession *CrawlSession
+
+	if req.CrawlSessionID != "" {
+		var crawlErr error
+
+		crawlSession, crawlErr = loadCrawlSession(
+			filepath.Join(s.m.dir, "crawl-sessions"),
+			req.CrawlSessionID,
+		)
+
+		if crawlErr != nil {
+			writeErr(w, 400, "invalid crawl session")
+			return
+		}
+
+		if crawlErr := reserveCrawlSession(
+			filepath.Join(s.m.dir, "crawl-reservations"),
+			crawlSession.SessionID,
+		); crawlErr != nil {
+			writeErr(w, 409, "crawl session unavailable")
+			return
+		}
+	}
+
+	if crawlSession != nil {
+		req.Description = crawlTaskDescription(
+			crawlSession.SessionID,
+			req.Description,
+		)
+	}
+
 	t, err := s.m.CreateTaskWithOptions(req.Description, req.Goal, db.TaskCreateOptions{
 		Name: strings.TrimSpace(req.Name), CategoryID: req.CategoryID,
 		SourceTaskIDs: sourceIDs, CompanyIDs: req.CompanyIDs, LLMProfileIDs: req.LLMProfileIDs,
@@ -1879,6 +1922,40 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 500, err.Error())
 		return
 	}
+
+	if crawlSession != nil {
+		binding := crawlSession.ToBinding(t.ID)
+
+		if crawlErr := saveCrawlBinding(
+			filepath.Join(s.m.dir, "crawl-bindings"),
+			binding,
+		); crawlErr != nil {
+			log.Printf(
+				"[crawl] task=%s binding save failed: %v",
+				t.ID, crawlErr,
+			)
+
+			if _, statusErr := s.m.SetTaskStatusGuarded(
+				t.ID, "failed", "",
+			); statusErr != nil {
+				log.Printf(
+					"[crawl] task=%s status update failed: %v",
+					t.ID, statusErr,
+				)
+			}
+
+			writeErr(w, 500, "crawl binding creation failed")
+			return
+		}
+
+		log.Printf(
+			"[crawl] bound task=%s session=%s proxy=%s",
+			t.ID,
+			binding.SessionID,
+			binding.ProxyURL,
+		)
+	}
+
 	log.Printf("[task] created task #%s «%s» goal: %s", t.ID, req.Description, req.Goal)
 	// Task credentials (#3): rows land after the task row commits; a bad entry
 	// fails the whole request so the UI never shows a half-configured task.
