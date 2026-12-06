@@ -3151,6 +3151,25 @@ function CreateTaskSheet({
   onCreated: () => void;
   onCategoriesChanged: () => void;
 }) {
+  // V6_MANAGED_CRAWLING_UI: registered-session workflow; no automatic proxy allocation yet.
+  type CrawlAccount = {
+    session: string;
+    project: string;
+    account: string;
+    role: string;
+    port: number;
+    target: string;
+    password: string;
+  };
+  type CrawlResult = { account: string; taskId: string | null };
+  const [crawlMode, setCrawlMode] = React.useState(false);
+  const [crawlAccounts, setCrawlAccounts] = React.useState<CrawlAccount[]>([]);
+  const [crawlResults, setCrawlResults] = React.useState<CrawlResult[]>([]);
+  const [crawlConfirmed, setCrawlConfirmed] = React.useState(false);
+  const [crawlLoading, setCrawlLoading] = React.useState(false);
+  const crawlSubmitting = React.useRef(false);
+  // V6_2_LOCAL_TARGET: target comes from the registered manifest, never a free-form override.
+  const crawlTarget = crawlAccounts[0]?.target ?? "";
   const [open, setOpen] = React.useState(false);
   const [name, setName] = React.useState("");
   const [categoryID, setCategoryID] = React.useState<number | undefined>(undefined);
@@ -3208,6 +3227,112 @@ function CreateTaskSheet({
     } finally {
       setUploading(false);
       if (fileInputRef.current) fileInputRef.current.value = ""; // allow re-picking the same file
+    }
+  }
+
+  function resetCrawlForm() {
+    setCrawlAccounts([]);
+    setCrawlResults([]);
+    setCrawlConfirmed(false);
+  }
+
+  function handleSheetOpenChange(next: boolean) {
+    if (!next && (creating || crawlLoading || crawlSubmitting.current)) return;
+    if (!next) {
+      resetCrawlForm();
+      setCrawlMode(false);
+    }
+    setOpen(next);
+  }
+
+  async function loadCrawlManifest(file: File | undefined) {
+    if (!file || creating || crawlSubmitting.current || crawlResults.length > 0) return;
+    resetCrawlForm();
+    setCrawlLoading(true);
+    try {
+      if (file.size > 128 * 1024) throw new Error("Manifest too large");
+      const parsed: unknown = JSON.parse(await file.text());
+      if (!Array.isArray(parsed) || parsed.length < 1 || parsed.length > 2) {
+        throw new Error("Select a manifest with one or two registered sessions");
+      }
+      const ident = /^[A-Za-z0-9_-]{1,128}$/;
+      const rows: CrawlAccount[] = parsed.map((entry: unknown) => {
+        if (typeof entry !== "object" || entry === null) throw new Error("Invalid session");
+        const row = entry as Record<string, unknown>;
+        const session = row.session_id;
+        const project = row.project_id;
+        const account = row.account_tag;
+        const role = row.role_tag;
+        const port = row.proxy_port;
+        const target = row.target_url;
+        const targetPattern = /^http:\/\/host\.docker\.internal:(5000|51[0-9]{2})\/?$/;
+        if (typeof session !== "string" || !ident.test(session) ||
+            typeof project !== "string" || !ident.test(project) ||
+            typeof account !== "string" || !ident.test(account) ||
+            typeof role !== "string" || !ident.test(role) ||
+            typeof port !== "number" || !Number.isInteger(port) || port < 8081 || port > 8180 ||
+            row.proxy_url !== `http://host.docker.internal:${port}` ||
+            typeof target !== "string" || targetPattern.exec(target)?.[0] !== target) {
+          throw new Error("Invalid session or unsupported local HTTP lab target");
+        }
+        return { session, project, account, role, port, target: target.replace(/\/$/, ""), password: "" };
+      });
+      if (new Set(rows.map((r) => r.session)).size !== rows.length ||
+          new Set(rows.map((r) => r.port)).size !== rows.length ||
+          new Set(rows.map((r) => r.account)).size !== rows.length ||
+          new Set(rows.map((r) => r.project)).size !== 1 ||
+          new Set(rows.map((r) => r.target)).size !== 1) {
+        throw new Error("Duplicate sessions, ports, accounts or mixed projects/targets");
+      }
+      setCrawlAccounts(rows);
+      toast.success("Session manifest loaded. Enter the matching test passwords.");
+    } catch {
+      toast.error("Invalid manifest. Use one registered local HTTP lab batch (1–2 accounts, same target).");
+    } finally {
+      setCrawlLoading(false);
+    }
+  }
+
+  async function createManagedCrawlTasks() {
+    if (crawlSubmitting.current || creating || crawlLoading || crawlResults.length > 0) return;
+    if (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((r) => !r.password)) {
+      toast.error("Confirm scope and registered sessions, and enter all test passwords.");
+      return;
+    }
+    crawlSubmitting.current = true;
+    setCreating(true);
+    try {
+      const rows = crawlAccounts;
+      const outcomes = await Promise.allSettled(rows.map((row) => api.createTask({
+        name: `V6-CRAWL-${row.account}-${row.role}`,
+        categoryId: categoryID,
+        description: `Authorized local lab API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session.`,
+        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Explore accessible UI menus, pages, tabs and read-only functions. Observe only HTTP requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities, register accounts or perform destructive actions. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
+        llmProfileIds: llmProfileIDs.map(Number),
+        llmRotate,
+        seedFirstIntent: false,
+        coverageEnabled: true,
+        crawlSessionId: row.session,
+        credentials: [{ domain: new URL(crawlTarget).hostname, username: row.account, password: row.password, note: `Authorized local lab ${row.role} account` }],
+      })));
+      const results: CrawlResult[] = outcomes.map((outcome, i) => ({
+        account: rows[i].account,
+        taskId: outcome.status === "fulfilled" ? String(outcome.value.id) : null,
+      }));
+      setCrawlResults(results);
+      const count = results.filter((r) => r.taskId !== null).length;
+      if (count === rows.length) toast.success(`${count}/${rows.length} crawling tasks created`);
+      else toast.error(`${count}/${rows.length} creation requests confirmed. Check the task list before retrying.`);
+      onCreated();
+    } catch {
+      // A request failure may occur after server-side creation. Never retry automatically.
+      setCrawlResults(crawlAccounts.map((row) => ({ account: row.account, taskId: null })));
+      toast.error("Creation could not be confirmed. Check the task list before retrying.");
+    } finally {
+      setCrawlAccounts((rows) => rows.map((row) => ({ ...row, password: "" })));
+      setCrawlConfirmed(false);
+      setCreating(false);
+      crawlSubmitting.current = false;
     }
   }
 
@@ -3272,7 +3397,7 @@ function CreateTaskSheet({
   }
 
   return (
-    <Sheet open={open} onOpenChange={setOpen}>
+    <Sheet open={open} onOpenChange={handleSheetOpenChange}>
       <SheetTrigger asChild>
         <Button size="sm">
           <PlusIcon /> {t("New task")}
@@ -3292,6 +3417,69 @@ function CreateTaskSheet({
 
         <div className="flex-1 overflow-y-auto p-6">
           <div className="grid gap-5">
+            <div className="grid gap-2">
+              <Label>Task mode</Label>
+              <div className="flex flex-wrap gap-2">
+                <Button type="button" variant={crawlMode ? "outline" : "default"}
+                  disabled={creating || uploading || crawlLoading || crawlResults.length > 0}
+                  onClick={() => { resetCrawlForm(); setCrawlMode(false); }}>
+                  Standard task
+                </Button>
+                <Button type="button" variant={crawlMode ? "default" : "outline"}
+                  disabled={creating || uploading || crawlLoading || crawlResults.length > 0}
+                  onClick={() => setCrawlMode(true)}>
+                  API Crawling
+                </Button>
+              </div>
+            </div>
+            {crawlMode ? (
+              <div className="grid gap-5">
+                <div className="grid gap-2">
+                  <Label htmlFor="crawl-target">Target URL</Label>
+                  <Input id="crawl-target" value={crawlTarget} placeholder="Import a registered session manifest" readOnly />
+                  <p className="text-muted-foreground text-xs">V6.2: target is read from the registered manifest. Local HTTP labs on port 5000 or 5100–5199 only; HTTPS is not enabled.</p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="crawl-manifest">Registered session manifest (sessions.json)</Label>
+                  <Input id="crawl-manifest" type="file" accept=".json,application/json"
+                    disabled={creating || crawlLoading || crawlResults.length > 0}
+                    onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; void loadCrawlManifest(file); }} />
+                  <p className="text-muted-foreground text-xs">Import the current, already registered batch. The file is read locally in this browser; only required task fields are submitted. Keep the proxy manager running.</p>
+                </div>
+                {crawlAccounts.map((row, i) => (
+                  <div key={row.session} className="grid gap-2 rounded-lg border p-3">
+                    <div className="font-medium">Account {i + 1} · {row.account} ({row.role})</div>
+                    <p className="text-muted-foreground break-all text-xs">Project: {row.project} · Proxy: {row.port} · Session: {row.session}</p>
+                    <Label htmlFor={`crawl-password-${row.session}`}>Test password</Label>
+                    <Input id={`crawl-password-${row.session}`} type="password" autoComplete="new-password"
+                      value={row.password} disabled={creating || crawlResults.length > 0}
+                      onChange={(e) => setCrawlAccounts((prev) => prev.map((item) => item.session === row.session ? { ...item, password: e.target.value } : item))} />
+                  </div>
+                ))}
+                <Field>
+                  <FieldLabel htmlFor="crawl-llm-profiles">LLM config chain</FieldLabel>
+                  <TaskLLMProfileChain profiles={profiles} value={llmProfileIDs} rotate={llmRotate}
+                    onRotateChange={setLLMRotate} onValueChange={setLLMProfileIDs}
+                    inputId="crawl-llm-profiles" portalContainer={sheetContentRef} />
+                </Field>
+                <p className="text-muted-foreground text-xs">One task per account. Execution uses the existing ARTEX task concurrency settings. Credentials are sent to the configured LLM provider; use dedicated lab accounts only.</p>
+                <label className="flex items-start gap-2 text-sm">
+                  <Checkbox checked={crawlConfirmed} disabled={creating || crawlResults.length > 0}
+                    onCheckedChange={(v) => setCrawlConfirmed(!!v)} />
+                  I am authorized to crawl this lab and have verified that these fresh registered sessions match the test accounts.
+                </label>
+                {crawlResults.length > 0 && (
+                  <div className="grid gap-2 rounded-lg border p-3" role="status">
+                    <div className="font-medium">Creation results (not completion status)</div>
+                    {crawlResults.map((result) => (
+                      <div key={result.account} className="text-sm">{result.account}: {result.taskId === null ? "Not confirmed — check task list" : `Task #${result.taskId} created`}</div>
+                    ))}
+                    <p className="text-muted-foreground text-xs">Check Tasks for execution progress. Do not retry this batch automatically; registered sessions are single-use. Close and import a fresh batch for another run.</p>
+                  </div>
+                )}
+              </div>
+            ) : (
+            <>
             <TaskTemplateControls
               description={description}
               goal={goal}
@@ -3558,16 +3746,19 @@ function CreateTaskSheet({
                 </div>
               </CollapsibleContent>
             </Collapsible>
+            </>
+            )}
           </div>
         </div>
 
         <SheetFooter className="flex-row justify-end gap-2 border-t p-4">
           <SheetClose asChild>
-            <Button variant="outline">{t("Cancel")}</Button>
+            <Button variant="outline" disabled={creating || crawlLoading}>{crawlMode && crawlResults.length > 0 ? "Close" : t("Cancel")}</Button>
           </SheetClose>
-          <Button onClick={createTask} disabled={creating || uploading}>
+          <Button onClick={crawlMode ? createManagedCrawlTasks : createTask}
+            disabled={creating || uploading || crawlLoading || (crawlMode && (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((row) => !row.password) || crawlResults.length > 0))}>
             {creating && <Spinner data-icon="inline-start" />}
-            {creating ? t("Creating") : t("Create")}
+            {creating ? t("Creating") : crawlMode ? "Create crawling tasks" : t("Create")}
           </Button>
         </SheetFooter>
       </SheetContent>

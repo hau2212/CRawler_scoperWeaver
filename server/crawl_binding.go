@@ -24,6 +24,13 @@ var crawlIdentifier = regexp.MustCompile(
 	`^[A-Za-z0-9_-]{1,128}$`,
 )
 
+// V6.2: local HTTP lab origins only. Registration remains operator-controlled.
+var crawlLabTarget = regexp.MustCompile(`^http://host\.docker\.internal:(5000|51[0-9]{2})/?$`)
+
+func validCrawlLabTarget(raw string) bool {
+	return crawlLabTarget.MatchString(raw)
+}
+
 func (b CrawlBinding) Validate() error {
 	id, err := strconv.ParseInt(b.TaskID, 10, 64)
 	if err != nil || id <= 0 {
@@ -65,17 +72,8 @@ func (b CrawlBinding) Validate() error {
 		return fmt.Errorf("invalid crawl proxy port")
 	}
 
-	target, err := url.Parse(b.TargetURL)
-
-	if err != nil ||
-		target.Scheme != "http" ||
-		target.Hostname() != "host.docker.internal" ||
-		target.Port() != "5000" ||
-		target.User != nil ||
-		(target.Path != "" && target.Path != "/") ||
-		target.RawQuery != "" ||
-		target.Fragment != "" {
-		return fmt.Errorf("invalid lab target URL")
+	if !validCrawlLabTarget(b.TargetURL) {
+		return fmt.Errorf("invalid lab target URL: use host.docker.internal:5000 or 5100-5199 (HTTP origin only)")
 	}
 
 	return nil
