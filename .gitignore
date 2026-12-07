@@ -66,3 +66,7 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+
+# crawler-poc runtime output (session configs with ports/PIDs, proxy logs)
+crawler-poc/configs/
+crawler-poc/logs/
