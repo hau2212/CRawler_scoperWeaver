@@ -1,6 +1,6 @@
 ---
-name: ui-api-crawler
-description: Use to crawl an authenticated web application through its UI within authorized scope and inventory every backend API the UI triggers (GET/POST/PUT/PATCH/DELETE), one role at a time. BFS across the app, DFS inside multi-step flows, resolves data dependencies between flows, edits/deletes only data the run itself created (browser write guard), never logs out before the end, and records every flow that could not be completed. Inventory only, no exploitation.
+name: api-recon
+description: Invoke this skill when collecting a website's API endpoints. Use to crawl an authenticated web application through its UI within authorized scope and inventory every backend API the UI triggers (GET/POST/PUT/PATCH/DELETE), one role at a time. BFS across the app, DFS inside multi-step flows, resolves data dependencies between flows, edits/deletes only data the run itself created (browser write guard), never logs out before the end, and records every flow that could not be completed. Inventory only, no exploitation.
 allowed-tools: Bash(playwright-cli:*) Bash(python3:*) Bash(mkdir:*) Bash(cp:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(grep:*) Bash(jq:*) Bash(sleep:*) Bash(find:*)
 ---
 
@@ -62,7 +62,7 @@ records created by this run are ever edited or deleted.
 **Paths used below** (write them out literally in every command; shell
 variables do not survive between commands):
 
-- `SKILL_DIR` = this skill's folder (normally `/app/skills/ui-api-crawler`; if not, `find / -path '*ui-api-crawler/scripts/crawlstate.py' 2>/dev/null | head -1`).
+- `SKILL_DIR` = this skill's folder (normally `/app/skills/api-recon`; if not, `find / -path '*api-recon/scripts/crawlstate.py' 2>/dev/null | head -1`).
 - `OUT` = `/app/data/crawl/<RUN_ID>/<ROLE>` (inside `/app/data` so results persist on the host).
 - `SES` = `crawl-<ROLE>` (browser session name).
 - `CS` = `python3 <OUT>/cs.py --out <OUT>`.
@@ -210,7 +210,7 @@ and stop at the first step that explains it:
 Notes:
 - Step 3 is the most common cause. Many buttons stay disabled until the form is valid.
 - `NOTFOUND` for an ordinary control (not hidden, not data-dependent) after steps 1–2: `CS retry <A> --reason element_not_found --detail "<closest names>"`.
-- If a control stays unusable to the end, the report suggests running api-recon static discovery; its endpoints are imported as "static, not executed" (§9).
+- If a control stays unusable to the end, the report suggests importing a static endpoint list; its endpoints are imported as "static, not executed" (§9).
 
 ## 6. Data dependencies between flows
 
@@ -326,8 +326,16 @@ controls of the logged-out pages for a short budget (default 25 actions):
 1. `CS report` → writes `summary.md`, `failed_summary.md`, `api_list.txt`, **`api_list.xlsx`** (+ `hidden_by_role.json` if `REFERENCE` was given).
    The inventory has three sources: `runtime` (request really sent), `form-not-submitted` (a `<form>` seen on a screen, with its parameter names, including hidden inputs) and `ui-link-not-captured` (a link seen but never requested). `summary.md` also lists endpoints that answered **5xx**.
    (`CS score` exists for the operator, who compares the inventory with a route list after the run. Do not look for such a list and do not run it yourself.)
-2. If `failed_summary.md` ends with the static-discovery suggestion: follow the `api-recon` skill, Phase 1 (static discovery) only, then `CS static --file <its api_merged.txt or api_static.txt>` and `CS report` again.
-3. Register the endpoints as ScopeWeaver assets with `insert_assets` if the tool is available (method + path template per endpoint, source = ui-api-crawler, role).
+2. If `failed_summary.md` ends with the static-discovery suggestion, look for an OpenAPI/Swagger document on an in-scope host (`/openapi.json`, `/swagger.json`, `/v3/api-docs`, `/api-docs`; only these few GETs, no other probing). If one answers with JSON, turn it into a `METHOD /path` list and import it:
+
+   ```bash
+   python3 -c "import json,sys,urllib.request as u; d=json.load(u.urlopen(sys.argv[1])); print('\n'.join(m.upper()+' '+p for p,ops in d.get('paths',{}).items() for m in ops if m.lower() in ('get','post','put','patch','delete')))" <spec_url> > <OUT>/tmp/static.txt
+   CS static --file <OUT>/tmp/static.txt
+   CS report
+   ```
+
+   No such document: leave the suggestion in the report, never guess paths.
+3. Register the endpoints as ScopeWeaver assets with `insert_assets` if the tool is available (method + path template per endpoint, source = api-recon, role).
 4. `PW close`.
 5. Final answer: role, endpoints by method, flows completed, failed/blocked/skipped counts by reason, ownership (guard status, records created/deleted, writes blocked, **violations**), findings (`hidden_by_role`), and the `OUT` path. Do not paste file contents.
 

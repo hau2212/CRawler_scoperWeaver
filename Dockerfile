@@ -264,7 +264,8 @@ RUN set -eux; \
 # install line); without it neither can launch a browser. All three packages are
 # pinned; upgrade deliberately.
 ARG PLAYWRIGHT_MCP_VERSION=0.0.83
-ARG PLAYWRIGHT_CLI_VERSION=0.1.22
+# 0.1.25: the api-recon skill (UI crawler) needs the `requests` command it was tested with.
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG PLAYWRIGHT_VERSION=1.64.1
 # playwright-core's exports map hides cli.js from require.resolve, so run the
 # binary npm links for @playwright/mcp instead: it is the copy MCP actually

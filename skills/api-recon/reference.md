@@ -1,4 +1,4 @@
-# ui-api-crawler — reference
+# api-recon (UI API crawler v2.5) — reference
 
 ## A. Valid form data
 
@@ -53,7 +53,7 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | `session --event lost|restored|relogin_failed [--action A]` | session events | instructions |
 | `relogin` | after a lost session | `RESTORED` / `NEED_LOGIN` |
 | `authcheck --snapshot F --url U` | doubt about the session | `AUTHED` / `NOT_AUTHED` |
-| `static --file F` | import api-recon static endpoints | `OK static endpoints added=n` |
+| `static --file F` | import a static endpoint list (`METHOD /path` per line, e.g. from an OpenAPI document) | `OK static endpoints added=n` |
 | `status` | every ~25 actions | one line of counters |
 | `report` | at the end | files written (incl. `api_list.xlsx`) |
 | `score --truth F` | after report, if a ground-truth list exists | coverage table, `score.md` |
@@ -162,7 +162,7 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | Multi-page (non-SPA) app: form posts missing | the POST is the page navigation itself; cross-check in ScopeWeaver Traffic and add it with `api --file` from a saved `PW requests --static` output |
 | `harvest` cannot run at all | manual fallback: `PW requests --filter=<scope> > <OUT>/tmp/r.txt`, `CS api --file <OUT>/tmp/r.txt --action A`, `PW requests --clear`, `PW eval "location.href"`, `PW snapshot --filename=<OUT>/snaps/current.yaml`, `CS observe --url <url> --snapshot <OUT>/snaps/current.yaml --from A` |
 | The same flow keeps failing on one step | let the retry limit log it; do not loop by hand |
-| `grep '^VERSION' cs.py` is not `2.5`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/ui-api-crawler/scripts/` and start a new run |
+| `grep '^VERSION' cs.py` is not `2.5`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
 | `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | set `PLAYWRIGHT_MCP_BROWSER=chromium` in the container environment (docker-compose `environment:`), then `docker compose up -d` |
 | form POSTs / page loads missing from `api_list.txt` | newer playwright-cli hides navigations as "static"; v2.2+ re-reads with `--static` automatically, so check the VERSION |
 | `playwright-cli open` fails with "Running as root without --no-sandbox" | create `.playwright/cli.config.json` in the working directory: `{"browser":{"launchOptions":{"chromiumSandbox":false}}}` |

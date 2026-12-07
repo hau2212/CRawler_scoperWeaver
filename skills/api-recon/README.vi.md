@@ -1,4 +1,8 @@
-# ui-api-crawler v2.5: hướng dẫn cho người dùng
+# api-recon (UI API crawler v2.5): hướng dẫn cho người dùng
+
+Skill `api-recon` của repo này là bản ui-api-crawler v2.5, thay cho bản api-recon cũ
+(đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
+của từng role và không còn phân tích JS tĩnh.
 
 Đây là skill cho ScopeWeaver. Agent duyệt web đã đăng nhập theo từng role và thu thập
 toàn bộ API mà giao diện gọi ra. Bản này giải quyết các vấn đề 1, 3, 4, 5, 6 trong báo cáo
@@ -16,18 +20,23 @@ Chưa thuộc phạm vi bản này: vấn đề 2 (CAPTCHA). Skill chỉ phát h
 
 ## Cài đặt
 
+Skill nằm sẵn trong repo tại `skills/api-recon/`; image copy nó vào `/app/skills/api-recon`,
+và `docker-compose.yml` mount `./skills` đè lên nên sửa skill không cần build lại image:
+
 ```bash
-cp -r ui-api-crawler ~/scopeweaver/scopeweaver/skills/
-cd ~/scopeweaver/scopeweaver && docker compose restart
-docker compose exec scopeweaver ls /app/skills/ui-api-crawler/scripts
+docker compose restart artex
+docker compose exec artex ls /app/skills/api-recon/scripts     # phải thấy crawlstate.py
+docker compose exec artex playwright-cli --help | grep requests # phải có lệnh requests (playwright-cli >= 0.1.25)
 ```
+
+`crawlstate.py` dùng `fcntl` nên chỉ chạy trong container Linux, không chạy trực tiếp trên Windows.
 
 Trong System settings của ScopeWeaver, đặt số worker = 1 khi chạy task crawl.
 
 ## Tạo task (ô "test target and objectives")
 
 ```
-Use the ui-api-crawler skill.
+Use the api-recon skill.
 
 TARGET_URL  = http://localhost:3000/#/
 SCOPE       = localhost:3000
@@ -51,7 +60,7 @@ Với role thấp hơn, tạo task mới: đổi `ROLE`, `ROLE_RANK`, `ACCOUNT` 
 
 ## Kết quả
 
-Kết quả nằm trên máy bạn tại `~/scopeweaver/scopeweaver/data/crawl/<RUN_ID>/<ROLE>/`, gồm:
+Kết quả nằm trên máy bạn tại `./data/crawl/<RUN_ID>/<ROLE>/` (thư mục gốc repo; trong container là `/app/data/crawl/...`), gồm:
 `api_list.txt`, `api_list.xlsx` (danh sách API kèm tham số, cả tham số ẩn), `summary.md` (có mục Ownership và các API trả 5xx), `failed_summary.md`, `failed_flows.jsonl`,
 `owned_resources.json`, `hidden_by_role.json` (chỉ có ở role thấp), và `req/` (request/response mẫu).
 

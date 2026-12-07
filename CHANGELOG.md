@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file. The format is b
 
 ## [Unreleased]
 
+### Changed
+
+- **api-recon is now the UI API crawler (ui-api-crawler v2.5)**: the skill keeps its name, so its default visibility for the pentest and worker agents is unchanged, but it now logs in through the UI with a real account per role and inventories every API the UI calls. It crawls breadth-first across the app and depth-first inside multi-step flows, creates missing data a flow depends on, edits or deletes only records the run created (a browser write guard blocks the rest), keeps logout for the very end and records every flow it could not complete. The bundled `scripts/crawlstate.py` ledger writes `api_list.txt`/`api_list.xlsx`, `summary.md`, `failed_flows.jsonl`, `owned_resources.json` and, for lower roles, `hidden_by_role.json` under `/app/data/crawl/<RUN_ID>/<ROLE>/`. The previous static and mocked-login recon (`harvest_static.py`, `spider_mpa.py`, `runtime_harvest.js`, `preload.js`, the permission-tree scripts and the Node lockfile) is removed. `playwright-cli` is upgraded from 0.1.22 to 0.1.25, the version the crawler was tested with. The api-security skill now reads the crawler's output for its discovery phase.
+
 ### Added
 
 - **Preinstalled Python packages for agent scripts**: `requests`, `beautifulsoup4`, `lxml`, `urllib3`, `pyyaml`, `jinja2`, `colorama` and `tqdm` are preinstalled in the runtime image with pinned versions so agent-generated scripts run without runtime pip downloads.

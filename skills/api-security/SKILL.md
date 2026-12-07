@@ -20,6 +20,7 @@ Attribution: adapted from the `api-security` playbook of [zhaoxuya520/reverse-sk
 
 ### Phase 1: discovery (handoff from api-recon)
 
+- api-recon output, one folder per role: `/app/data/crawl/<RUN_ID>/<ROLE>/`. Start from `api_list.txt` / `api_list.xlsx` (method, path template, parameter names, source `runtime` / `form-not-submitted` / `ui-link-not-captured` / `static`), replay real requests from `req/`, and take BFLA candidates from `hidden_by_role.json` (endpoints and controls the reference role used that a lower role never saw). `owned_resources.json` lists the records the crawl created: use those as the objects you are authorized to touch.
 - Spec sources: `/swagger.json`, `/openapi.json`, `/api-docs`, `/graphql`, JS bundles, robots.txt.
 - Undocumented path brute force: ffuf or kiterunner with API wordlists.
 - GraphQL introspection, three tiers: the full introspection query; a trimmed query if the full one is blocked; minimal `__schema { types { name } }` as the last probe.

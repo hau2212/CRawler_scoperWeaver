@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""crawlstate.py - state ledger for the ui-api-crawler skill (ScopeWeaver).
+"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.5, ScopeWeaver).
 
 The agent (LLM) makes every judgement call: how to fill a form, why a button is
 disabled, whether a flow needs data from another flow, whether the session is
@@ -2851,8 +2851,9 @@ def cmd_report(args):
                     F.append(f"- … {len(items) - 40} more in failed_flows.jsonl")
         static_hint = [f for f in failed if f.get("reason") in ("inactive_unknown", "unmet_precondition")]
         if static_hint:
-            F.append("\n## Next step\n\nSome controls never became usable. Run api-recon static discovery "
-                     "(Phase 1) and import its list with `crawlstate.py static --file <api_merged.txt>`.")
+            F.append("\n## Next step\n\nSome controls never became usable. Static discovery: if the target "
+                     "publishes an OpenAPI/Swagger document, write one `METHOD /path` line per operation to a "
+                     "file and import it with `crawlstate.py static --file <file>`.")
         with open(os.path.join(S.out, "failed_summary.md"), "w") as f:
             f.write("\n".join(F) + "\n")
         print(f"OK report: summary.md, failed_summary.md, api_list.txt, api_list.xlsx"
@@ -3045,7 +3046,7 @@ def main():
     s = sp.add_parser("flow"); s.add_argument("op", choices=["start", "end"]); s.add_argument("--name", default="flow")
     s.add_argument("--action"); s.set_defaults(fn=cmd_flow)
 
-    s = sp.add_parser("static", help="import api-recon static endpoints")
+    s = sp.add_parser("static", help="import a static endpoint list (METHOD /path per line)")
     s.add_argument("--file", required=True); s.set_defaults(fn=cmd_static)
 
     s = sp.add_parser("status"); s.set_defaults(fn=cmd_status)
