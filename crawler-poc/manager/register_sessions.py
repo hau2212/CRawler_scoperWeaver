@@ -2,6 +2,7 @@ import json
 import os
 import re
 import http.client
+import subprocess
 import sys
 from pathlib import Path
 
@@ -198,6 +199,26 @@ def main():
         register_session(session)
 
     print("PASS: Session registration completed")
+
+    sync_to_docker([s["session_id"] for s in validated])
+
+
+def sync_to_docker(session_ids):
+    # Artex in Docker with /app/data in a volume (Docker Desktop on Windows)
+    # cannot read REGISTRY: push the new sessions into the container right away.
+    # ARTEX_DOCKER_SYNC=0 skips it (Artex reads REGISTRY through a bind mount).
+    if os.environ.get("ARTEX_DOCKER_SYNC") == "0":
+        return
+
+    script = Path(__file__).resolve().parent / "sync_sessions_docker.sh"
+    env = dict(os.environ, ARTEX_CRAWL_REGISTRY=str(REGISTRY))
+    result = subprocess.run(["bash", str(script), *session_ids], env=env)
+
+    if result.returncode != 0:
+        print(
+            "WARN: Docker sync failed. Artex will reject these sessions until "
+            f"you run: sudo bash {script} {' '.join(session_ids)}"
+        )
 
 
 if __name__ == "__main__":

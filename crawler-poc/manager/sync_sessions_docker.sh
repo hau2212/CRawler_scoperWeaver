@@ -14,6 +14,9 @@ REGISTRY="${ARTEX_CRAWL_REGISTRY:-$HOME/Artex_Crawling/ARTEX/data/crawl-sessions
 if [ -z "${DOCKER:-}" ]; then
   if docker version >/dev/null 2>&1; then DOCKER=docker
   elif docker.exe version >/dev/null 2>&1; then DOCKER=docker.exe
+  # sudo resets PATH, so try Docker Desktop's Windows CLI by its full path too.
+  elif "/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe" version >/dev/null 2>&1; then
+    DOCKER="/mnt/c/Program Files/Docker/Docker/resources/bin/docker.exe"
   else echo "No working docker CLI (enable WSL integration in Docker Desktop, or put docker.exe on PATH)" >&2; exit 1
   fi
 fi
