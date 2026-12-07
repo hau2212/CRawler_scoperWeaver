@@ -5,10 +5,16 @@ import http.client
 import sys
 from pathlib import Path
 
-REGISTRY = Path(
-    "/home/duykhuong/Artex_Crawling/"
-    "ARTEX/data/crawl-sessions"
-)
+def default_registry():
+    # Runs under sudo: resolve the operator's home, not /root.
+    # For the original operator this is /home/duykhuong/Artex_Crawling/ARTEX/data/crawl-sessions.
+    user = os.environ.get("SUDO_USER") or ""
+    home = Path(os.path.expanduser(f"~{user}"))
+    return home / "Artex_Crawling" / "ARTEX" / "data" / "crawl-sessions"
+
+
+# Override with: sudo ARTEX_CRAWL_REGISTRY=/path python3 manager/register_sessions.py <manifest>
+REGISTRY = Path(os.environ.get("ARTEX_CRAWL_REGISTRY") or default_registry())
 
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
