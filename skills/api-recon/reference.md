@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v2.5) — reference
+# api-recon (UI API crawler v2.6) — reference
 
 ## A. Valid form data
 
@@ -60,6 +60,8 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | `observe --url U --snapshot F [--from A] [--check S]` | manual fallback when `harvest` cannot run | as `RESULT` |
 | `api --file F [--action A]` | manual fallback: record a saved `requests` output | `NEW …` lines |
 | `flow start|end [--name N] [--action A]` | rare: force a flow when the ledger did not detect one | `OK` |
+| `managed` | ARTEX managed crawl: first command of every intent (SKILL.md §1.1) | `MANAGED … write_policy=…` + `FRESH`/`RESUME`, `NOT_MANAGED`, or `ERROR` |
+| `pw -- <args>` | ARTEX managed crawl: every browser command (replaces `playwright-cli -s=…`) | playwright-cli output |
 
 Screenshots for evidence: `PW screenshot --filename=<OUT>/shots/<A>.png`, then
 pass `--screenshot shots/<A>.png` to `fail`.
@@ -87,6 +89,7 @@ pass `--screenshot shots/<A>.png` to `fail`.
 | `skipped_destructive` | skipped | edit/delete control while `--destructive skip` (or after a violation) |
 | `skipped_not_owned` | skipped | target not created by this run (also written automatically for every write the guard blocked) |
 | `skipped_bulk` | skipped | (ledger) bulk delete/update control, never executed |
+| `skipped_write_policy` | skipped | managed crawl with `write_policy=read_only`: the write was clicked once, the tagging proxy answered 403, nothing reached the server |
 | `ownership_violation` | violation | (ledger) a write reached data this run did not create; all further edits/deletes disabled |
 | `out_of_scope` | skipped | (ledger) navigation left the scope and was undone |
 | `budget_exhausted`, `max_depth` | skipped | (ledger) limits reached |
@@ -162,10 +165,13 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | Multi-page (non-SPA) app: form posts missing | the POST is the page navigation itself; cross-check in ScopeWeaver Traffic and add it with `api --file` from a saved `PW requests --static` output |
 | `harvest` cannot run at all | manual fallback: `PW requests --filter=<scope> > <OUT>/tmp/r.txt`, `CS api --file <OUT>/tmp/r.txt --action A`, `PW requests --clear`, `PW eval "location.href"`, `PW snapshot --filename=<OUT>/snaps/current.yaml`, `CS observe --url <url> --snapshot <OUT>/snaps/current.yaml --from A` |
 | The same flow keeps failing on one step | let the retry limit log it; do not loop by hand |
-| `grep '^VERSION' cs.py` is not `2.5`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
+| `grep '^VERSION' cs.py` is not `2.6`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
 | `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | set `PLAYWRIGHT_MCP_BROWSER=chromium` in the container environment (docker-compose `environment:`), then `docker compose up -d` |
 | form POSTs / page loads missing from `api_list.txt` | newer playwright-cli hides navigations as "static"; v2.2+ re-reads with `--static` automatically, so check the VERSION |
 | `playwright-cli open` fails with "Running as root without --no-sandbox" | create `.playwright/cli.config.json` in the working directory: `{"browser":{"launchOptions":{"chromiumSandbox":false}}}` |
 | Refs look like `f1e13` instead of `e13` | normal after a reload or with frames; use them as given |
 | `GUARD UNVERIFIED` | read the detail: `run-code` not available in this playwright-cli, or the probe returned something other than 409. Continue with the `owncheck`-only policy of SKILL.md §7; mention it in the final answer |
 | `NOT_OWNED` although the row is yours | the record has no visible marker and no id in its link/URL (e.g. basket rows). With a verified guard click it: the guard lets the write through only if the id is owned |
+| Managed crawl: `CS managed` prints `ERROR managed proxy did not answer` | the operator's tagging proxy is down or the console was stopped: stop and report (the operator creates a new batch) |
+| Managed crawl: login answers `403 Operation not allowed` | `write_policy=read_only` and the app's login path is not in `write_allow`: stop and report; the operator adds it in the crawl console |
+| Managed crawl: a new intent finds an empty browser | expected: each intent has its own `ARTEX_CRAWL_SESSION`. `CS pw -- open <TARGET_URL>`, `CS relogin`, `CS guard on`, then `CS next`; never `init` again |

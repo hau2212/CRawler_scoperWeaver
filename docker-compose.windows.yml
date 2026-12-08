@@ -1,0 +1,26 @@
+# Windows (Docker Desktop) override. Use together with the base file:
+#
+#   docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d --build
+#
+# Why: on Windows the base file's bind mounts (./data, ./keys, ./skills) live on
+# NTFS, where every file shows up as mode 0777 owned by root. Artex's isolation
+# self-test refuses a data/keys directory the unprivileged agent could write, and
+# the managed-crawl session files must be root-owned 0600. Named volumes are real
+# Linux filesystems, so permissions hold.
+#
+# Consequences:
+# - data and keys live in the Docker volumes artex-data / artex-keys (inspect them
+#   with `docker compose exec artex ls /app/data`, back up with `docker run --rm
+#   -v <project>_artex-data:/d -v %cd%:/b alpine tar czf /b/artex-data.tgz -C /d .`).
+# - skills/ is NOT mounted: the container uses the skills baked into the image.
+#   After any change under skills/, rebuild: add --build to the command above.
+# - Requires Docker Compose v2.24+ (for !override).
+services:
+  artex:
+    volumes: !override
+      - artex-data:/app/data
+      - artex-keys:/app/keys
+
+volumes:
+  artex-data:
+  artex-keys:

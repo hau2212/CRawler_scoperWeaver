@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.5, ScopeWeaver).
+"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.6, ScopeWeaver).
 
 The agent (LLM) makes every judgement call: how to fill a form, why a button is
 disabled, whether a flow needs data from another flow, whether the session is
@@ -115,6 +115,7 @@ REASONS = {
     "skipped_destructive": "skipped", "out_of_scope": "skipped",
     "max_depth": "skipped", "budget_exhausted": "skipped",
     "skipped_not_owned": "skipped", "skipped_bulk": "skipped",
+    "skipped_write_policy": "skipped",  # ARTEX managed crawl, proxy write_policy=read_only
     "hidden_by_role": "finding",
     # category: violation (must never happen; the run stops writing when it does)
     "ownership_violation": "violation",
@@ -2137,6 +2138,73 @@ def pw_env():
     return env
 
 
+MANAGED_IDENTITY_URL = "http://artex-session.invalid/identity"
+
+
+def managed_identity(timeout=5):
+    """Ask the tagging proxy (ARTEX_CRAWL_PROXY) who it is. The proxy answers this
+    reserved host itself and never forwards it, so the answer is the operator's
+    configuration (account, role, target, write policy), not something the agent chose."""
+    import urllib.request
+    proxy = os.environ.get("ARTEX_CRAWL_PROXY")
+    if not proxy:
+        return None, "ARTEX_CRAWL_PROXY is not set (not a managed crawl)"
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    try:
+        with opener.open(MANAGED_IDENTITY_URL, timeout=timeout) as r:
+            body = r.read(16385)
+        if len(body) > 16384:
+            return None, "identity answer too large"
+        return json.loads(body), None
+    except Exception as e:  # noqa: BLE001 - report any failure as one line
+        return None, f"{type(e).__name__}: {e}"
+
+
+def cmd_managed(args):
+    """Managed-crawl preflight: proxy identity, browser session name, write policy."""
+    ident, err = managed_identity()
+    live = os.environ.get("ARTEX_CRAWL_SESSION")
+    if ident is None:
+        if os.environ.get("ARTEX_CRAWL_PROXY"):
+            print(f"ERROR managed proxy did not answer ({err}): stop and report, never crawl without it")
+            sys.exit(2)
+        print(f"NOT_MANAGED {err}")
+        return
+    if not live:
+        print("ERROR ARTEX_CRAWL_PROXY is set but ARTEX_CRAWL_SESSION is not: stop and report")
+        sys.exit(2)
+    allow = ",".join(ident.get("write_allow") or [])
+    print(f"MANAGED session={live} proxy={os.environ['ARTEX_CRAWL_PROXY']} "
+          f"account={ident.get('account_tag')} role={ident.get('role_tag')} "
+          f"target={ident.get('target_url')} write_policy={ident.get('write_policy', 'read_only')} "
+          f"write_allow={allow or '-'}")
+    state = os.path.join(os.path.abspath(args.out), "state.json")
+    print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)" if os.path.exists(state)
+          else "FRESH no state.json yet: run Setup (section 2)")
+
+
+def cmd_pw(args):
+    """playwright-cli with the managed proxy env and the live session name."""
+    argv = list(args.argv)
+    if argv and argv[0] == "--":
+        argv = argv[1:]
+    if not argv:
+        die("usage: pw -- <playwright-cli args>")
+    session = os.environ.get("ARTEX_CRAWL_SESSION")
+    if not session:
+        state = os.path.join(os.path.abspath(args.out), "state.json")
+        try:
+            with open(state) as f:
+                session = json.load(f)["meta"]["session"]
+        except (OSError, ValueError, KeyError):
+            die("no session: set ARTEX_CRAWL_SESSION or run init first")
+    try:
+        p = subprocess.run(["playwright-cli", f"-s={session}", *argv], env=pw_env())
+    except FileNotFoundError:
+        die("playwright-cli not found in PATH")
+    sys.exit(p.returncode)
+
+
 def _pw_raw(cmd, timeout):
     try:
         p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=pw_env())
@@ -2961,6 +3029,12 @@ def main():
 
     s = sp.add_parser("score", help="coverage against a ground-truth list of 'METHOD /path' lines")
     s.add_argument("--truth", required=True); s.set_defaults(fn=cmd_score)
+
+    s = sp.add_parser("managed", help="ARTEX managed crawl preflight (proxy identity, write policy)")
+    s.set_defaults(fn=cmd_managed)
+
+    s = sp.add_parser("pw", help="run playwright-cli through the managed proxy: pw -- <args>")
+    s.add_argument("argv", nargs=argparse.REMAINDER); s.set_defaults(fn=cmd_pw)
 
     s = sp.add_parser("init", help="create a new run")
     s.add_argument("--role", required=True); s.add_argument("--rank", type=int, default=0)

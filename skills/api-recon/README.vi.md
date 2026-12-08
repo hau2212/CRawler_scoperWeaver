@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v2.5): hướng dẫn cho người dùng
+# api-recon (UI API crawler v2.6): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v2.5, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v2.6, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,27 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v2.6: chế độ ARTEX managed crawl
+
+Khi task được tạo từ form **API Crawling** (mô tả bắt đầu bằng `[ARTEX-MANAGED-CRAWL:<session>]`,
+worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ managed (SKILL.md §1.1):
+
+- Cấu hình (`TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT`, `RUN_ID`, `WRITE_POLICY`) lấy từ khối
+  cấu hình trong mô tả task; mật khẩu lấy bằng tool `list_task_credentials`, không nằm trong mô tả.
+- Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), vì agent
+  không có quyền ghi thẳng vào `/app/data`.
+- `CS managed` hỏi proxy gắn nhãn "bạn là ai" (account, role, target, chính sách ghi) — câu trả lời của
+  proxy được tin hơn mô tả task.
+- Mọi lệnh trình duyệt đi qua `CS pw -- <lệnh>`, tức `playwright-cli -s="$ARTEX_CRAWL_SESSION"` kèm cấu
+  hình proxy, nên trình duyệt không bao giờ chạy ngoài proxy.
+- Một task có thể chạy qua nhiều intent (mỗi intent một session trình duyệt mới). Khi đã có
+  `state.json`, skill **không** `init` lại mà mở trình duyệt, `relogin`, `guard on` rồi chạy tiếp.
+- `WRITE_POLICY=read_only`: proxy chặn mọi lệnh ghi trừ đường dẫn đăng nhập; skill bấm mỗi form một lần
+  để ghi nhận endpoint (proxy trả 403, không gì tới server) rồi đánh dấu `skipped_write_policy`.
+  `lab_full`: crawl đầy đủ với `--destructive free` (chỉ cho lab reset được).
+
+Phía người vận hành: xem `crawler-poc/README.md`.
 
 ## Mới trong v2.5
 

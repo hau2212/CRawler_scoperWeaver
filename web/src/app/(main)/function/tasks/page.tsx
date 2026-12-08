@@ -3159,6 +3159,8 @@ function CreateTaskSheet({
     role: string;
     port: number;
     target: string;
+    writePolicy: "read_only" | "lab_full";
+    writeAllow: string[];
     password: string;
   };
   type CrawlResult = { account: string; taskId: string | null };
@@ -3275,13 +3277,26 @@ function CreateTaskSheet({
             typeof target !== "string" || targetPattern.exec(target)?.[0] !== target) {
           throw new Error("Invalid session or unsupported local HTTP lab target");
         }
-        return { session, project, account, role, port, target: target.replace(/\/$/, ""), password: "" };
+        // Optional (crawl console): the tagging proxy enforces it; the skill only adapts to it.
+        const policy = row.write_policy ?? "read_only";
+        const allow = row.write_allow ?? [];
+        const allowPath = /^\/[\x21-\x7e]{0,255}$/;
+        if ((policy !== "read_only" && policy !== "lab_full") ||
+            !Array.isArray(allow) || allow.length > 32 ||
+            !allow.every((p: unknown) => typeof p === "string" && allowPath.test(p))) {
+          throw new Error("Invalid write policy");
+        }
+        return {
+          session, project, account, role, port, target: target.replace(/\/$/, ""),
+          writePolicy: policy as CrawlAccount["writePolicy"], writeAllow: allow as string[], password: "",
+        };
       });
       if (new Set(rows.map((r) => r.session)).size !== rows.length ||
           new Set(rows.map((r) => r.port)).size !== rows.length ||
           new Set(rows.map((r) => r.account)).size !== rows.length ||
           new Set(rows.map((r) => r.project)).size !== 1 ||
-          new Set(rows.map((r) => r.target)).size !== 1) {
+          new Set(rows.map((r) => r.target)).size !== 1 ||
+          new Set(rows.map((r) => r.writePolicy)).size !== 1) {
         throw new Error("Duplicate sessions, ports, accounts or mixed projects/targets");
       }
       setCrawlAccounts(rows);
@@ -3303,11 +3318,31 @@ function CreateTaskSheet({
     setCreating(true);
     try {
       const rows = crawlAccounts;
-      const outcomes = await Promise.allSettled(rows.map((row) => api.createTask({
+      const scope = new URL(crawlTarget).host;
+      // Manifest order is the role order: the first account is the reference (highest) role.
+      const describe = (row: CrawlAccount, rank: number) => [
+        `Authorized local lab API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session.`,
+        "Use the api-recon skill (ARTEX managed crawl mode, SKILL.md section 1.1). Get the password with list_task_credentials; it is not in this description.",
+        "",
+        "api-recon config:",
+        `TARGET_URL: ${crawlTarget}/`,
+        `SCOPE: ${scope}`,
+        `ROLE: ${row.role}`,
+        `ROLE_RANK: ${rank}`,
+        `ACCOUNT: ${row.account}`,
+        `RUN_ID: ${row.project}`,
+        `WRITE_POLICY: ${row.writePolicy}`,
+        `WRITE_ALLOW: ${row.writeAllow.length ? row.writeAllow.join(", ") : "(proxy default)"}`,
+        `DESTRUCTIVE: ${row.writePolicy === "lab_full" ? "free" : "skip"}`,
+        "LAB: yes",
+        "ANON_SWEEP: no",
+        ...(rank > 0 ? [`REFERENCE: $HOME/crawl/${row.project}/${rows[0].role}/state.json (only if it exists when you init)`] : []),
+      ].join("\n");
+      const outcomes = await Promise.allSettled(rows.map((row, i) => api.createTask({
         name: `V6-CRAWL-${row.account}-${row.role}`,
         categoryId: categoryID,
-        description: `Authorized local lab API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session.`,
-        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Explore accessible UI menus, pages, tabs and read-only functions. Observe only HTTP requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities, register accounts or perform destructive actions. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
+        description: describe(row, i),
+        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Follow the api-recon skill: explore accessible UI menus, pages, tabs and functions within the WRITE_POLICY given in the description (the managed proxy enforces it). Observe only HTTP requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities, register accounts or perform destructive actions beyond what WRITE_POLICY and the skill allow. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         seedFirstIntent: false,
@@ -3449,7 +3484,7 @@ function CreateTaskSheet({
                 {crawlAccounts.map((row, i) => (
                   <div key={row.session} className="grid gap-2 rounded-lg border p-3">
                     <div className="font-medium">Account {i + 1} · {row.account} ({row.role})</div>
-                    <p className="text-muted-foreground break-all text-xs">Project: {row.project} · Proxy: {row.port} · Session: {row.session}</p>
+                    <p className="text-muted-foreground break-all text-xs">Project: {row.project} · Proxy: {row.port} · Session: {row.session} · Write policy: {row.writePolicy}</p>
                     <Label htmlFor={`crawl-password-${row.session}`}>Test password</Label>
                     <Input id={`crawl-password-${row.session}`} type="password" autoComplete="new-password"
                       value={row.password} disabled={creating || crawlResults.length > 0}

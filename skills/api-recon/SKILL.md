@@ -1,7 +1,7 @@
 ---
 name: api-recon
 description: Invoke this skill when collecting a website's API endpoints. Use to crawl an authenticated web application through its UI within authorized scope and inventory every backend API the UI triggers (GET/POST/PUT/PATCH/DELETE), one role at a time. BFS across the app, DFS inside multi-step flows, resolves data dependencies between flows, edits/deletes only data the run itself created (browser write guard), never logs out before the end, and records every flow that could not be completed. Inventory only, no exploitation.
-allowed-tools: Bash(playwright-cli:*) Bash(python3:*) Bash(mkdir:*) Bash(cp:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(grep:*) Bash(jq:*) Bash(sleep:*) Bash(find:*)
+allowed-tools: Bash(playwright-cli:*) Bash(python3:*) Bash(mkdir:*) Bash(cp:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(grep:*) Bash(jq:*) Bash(sleep:*) Bash(find:*) Bash(echo:*)
 ---
 
 # UI API crawler v2 (BFS/DFS, dependency-aware, session-safe)
@@ -63,17 +63,72 @@ records created by this run are ever edited or deleted.
 variables do not survive between commands):
 
 - `SKILL_DIR` = this skill's folder (normally `/app/skills/api-recon`; if not, `find / -path '*api-recon/scripts/crawlstate.py' 2>/dev/null | head -1`).
-- `OUT` = `/app/data/crawl/<RUN_ID>/<ROLE>` (inside `/app/data` so results persist on the host).
-- `SES` = `crawl-<ROLE>` (browser session name).
+- `OUT` = `/app/data/crawl/<RUN_ID>/<ROLE>` (inside `/app/data` so results persist on the host). Managed crawl: `<HOME>/crawl/<RUN_ID>/<ROLE>` (§1.1).
+- `SES` = `crawl-<ROLE>` (browser session name). Managed crawl: never chosen by you (§1.1).
 - `CS` = `python3 <OUT>/cs.py --out <OUT>`.
-- `PW` = `playwright-cli -s=<SES>`.
+- `PW` = `playwright-cli -s=<SES>`. Managed crawl: `CS pw --` (§1.1).
+
+### 1.1 ARTEX managed crawl mode
+
+The task is a **managed crawl** when its description starts with
+`[ARTEX-MANAGED-CRAWL:<session>]` or the environment has `ARTEX_CRAWL_PROXY`
+(check with `echo "$ARTEX_CRAWL_PROXY $ARTEX_CRAWL_SESSION $HOME"`). The operator
+started a tagging proxy for exactly one account and role, outside this container;
+every browser request must go through it. In this mode the rules below replace
+the matching parts of §1–§2:
+
+1. **Config.** Read `TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT` (username
+   only), `RUN_ID`, `WRITE_POLICY` (and `DESTRUCTIVE`, `ANON_SWEEP`, `REFERENCE` when
+   present) from the config block of the task
+   description. The password is **not** in the description: get it with the
+   `list_task_credentials` tool (the entry whose username is `ACCOUNT`). Never
+   print it, never write it to a file.
+2. **Paths.** `/app/data` is not writable for you. Resolve your home once
+   (`echo $HOME`, normally `/app/data/exec-home`) and use
+   `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>` written out literally. `cp` the ledger there as usual.
+3. **Preflight.** `mkdir -p <OUT> && cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py`, then
+   `CS managed`. It asks the proxy who it is and prints
+   `MANAGED session=… account=… role=… target=… write_policy=… write_allow=…`
+   plus `FRESH` or `RESUME`. The proxy's answer wins over the description:
+   if account, role or target differ from the description, stop and report.
+   `ERROR …` (proxy unreachable or session missing): stop and report; never crawl without the proxy.
+4. **Browser.** Never pass `-s=` yourself and never call `playwright-cli` directly:
+   use `PW` = `CS pw --` (for example `CS pw -- open <TARGET_URL>`,
+   `CS pw -- snapshot --filename=<OUT>/snaps/current.yaml`). It runs
+   `playwright-cli -s="$ARTEX_CRAWL_SESSION"` with the proxy settings; the ledger
+   uses the same settings for every browser command it runs itself.
+   `CS init` takes the session name from `ARTEX_CRAWL_SESSION`: leave out `--session`.
+5. **Write policy** (enforced by the proxy, not by you; you only adapt):
+   - `read_only`: the proxy forwards GET and only the POST paths in `write_allow`
+     (the login call) and answers every other write `403 Operation not allowed`;
+     nothing reaches the server. Use `--destructive skip`. Do not `produce` data
+     (none is created). For a non-login `submit`: fill and click it **once** so the
+     UI's write call is inventoried, `CS harvest --action <A>`, then
+     `CS fail <A> --reason skipped_write_policy --detail "proxy 403"`. Never retry
+     it, never `need` data for it. `GET_LINK` edit/delete links are never clicked.
+     If the **login** call itself gets 403, stop and report: the operator must add
+     the login path to `write_allow` in the crawl console.
+   - `lab_full`: every method is forwarded (disposable lab). Use
+     `--destructive free` unless the task says otherwise, and crawl normally.
+6. **Resume across intents.** One task may run as several intents; each gets a new
+   browser session (`ARTEX_CRAWL_SESSION` changes) and an empty browser, but the
+   same `OUT`. When `CS managed` says `RESUME` (`state.json` exists):
+   **never run `init` again** (not even `--force`). Instead:
+   `CS pw -- open <TARGET_URL>` → `CS relogin` (on `NEED_LOGIN`, log in through the
+   UI, `CS pw -- state-save <OUT>/auth.json`, `CS session --event restored`) →
+   `CS guard on` → continue the loop (§3) with `CS next`. The ledger follows the new
+   session name by itself.
+7. **Finish** as in §9, with `CS pw -- close` instead of `PW close`. Report `OUT`
+   and the proxy identity line from step 3.
 
 ## 2. Setup (once per role run)
+
+Managed crawl (§1.1): do steps 1–3 of §1.1 first; on `RESUME` skip this section.
 
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.5"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.6"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```

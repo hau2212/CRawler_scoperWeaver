@@ -1,0 +1,3 @@
+# Crawl console + tagging proxy (runs on the operator's machine, not in Artex).
+# The console itself is stdlib only; mitmproxy runs the tagging proxies.
+mitmproxy>=11,<13

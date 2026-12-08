@@ -59,6 +59,13 @@ printed at startup:
 docker compose logs artex | grep "Setup token"
 ```
 
+> **Windows (Docker Desktop):** start with the Windows override,
+> `docker compose -f docker-compose.yml -f docker-compose.windows.yml up -d --build`. NTFS bind
+> mounts show every file as 0777, which fails Artex's isolation self-test; the override keeps
+> `data` and `keys` in named volumes and uses the skills baked into the image, so rebuild
+> (`--build`) after changing anything under `skills/`. Managed API crawling (crawl console,
+> tagging proxies) is described in [`crawler-poc/README.md`](crawler-poc/README.md).
+
 > Multi-arch release images (`linux/amd64`, `linux/arm64`) are published to GitHub Container
 > Registry at `ghcr.io/baarai/artex` from the next tagged release; v0.7.0 predates the publish
 > step. For pulling the prebuilt image and all other installation paths (script, binaries,
