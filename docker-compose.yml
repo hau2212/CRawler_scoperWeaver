@@ -70,6 +70,11 @@ services:
       ARTEX_TASK_BUDGET_TURNS: ${ARTEX_TASK_BUDGET_TURNS:-}
       ARTEX_INTENT_BUDGET_TOKENS: ${ARTEX_INTENT_BUDGET_TOKENS:-}
       ARTEX_INTENT_BUDGET_TURNS: ${ARTEX_INTENT_BUDGET_TURNS:-}
+    # Managed API crawling: the agent's browser reaches the operator's tagging
+    # proxies (8081-8180) and local labs (5000, 5100-5199) on the host. Docker
+    # Desktop resolves host.docker.internal itself; Linux Docker needs this line.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
       - "${ARTEX_BIND_ADDR:-127.0.0.1}:8787:8787"
       - "127.0.0.1:8788:8788"

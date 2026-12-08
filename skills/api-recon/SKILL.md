@@ -66,7 +66,7 @@ variables do not survive between commands):
 - `OUT` = `/app/data/crawl/<RUN_ID>/<ROLE>` (inside `/app/data` so results persist on the host). Managed crawl: `<HOME>/crawl/<RUN_ID>/<ROLE>` (§1.1).
 - `SES` = `crawl-<ROLE>` (browser session name). Managed crawl: never chosen by you (§1.1).
 - `CS` = `python3 <OUT>/cs.py --out <OUT>`.
-- `PW` = `playwright-cli -s=<SES>`. Managed crawl: `CS pw --` (§1.1).
+- `PW` = `CS pw --session <SES> --` (runs `playwright-cli -s=<SES>` with the browser settings the image needs; calling `playwright-cli` directly opens Google Chrome, which is not installed). Managed crawl: `CS pw --` (§1.1).
 
 ### 1.1 ARTEX managed crawl mode
 

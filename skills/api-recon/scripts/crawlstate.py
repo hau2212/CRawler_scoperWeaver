@@ -2127,11 +2127,13 @@ def pw_env():
     through the tagging proxy (ARTEX_CRAWL_PROXY); set it here so a browser the ledger
     (re)opens is never launched without it."""
     env = dict(os.environ)
+    # playwright-cli defaults to the Google Chrome channel; the ARTEX image ships
+    # Playwright's Chromium only (and filters agent env, so no image ENV reaches us).
+    env.setdefault("PLAYWRIGHT_MCP_BROWSER", "chromium")
     proxy = env.get("ARTEX_CRAWL_PROXY")
     if proxy:
         env["PLAYWRIGHT_MCP_PROXY_SERVER"] = proxy
         env.setdefault("PLAYWRIGHT_MCP_PROXY_BYPASS", "<-loopback>")
-        env.setdefault("PLAYWRIGHT_MCP_BROWSER", "chromium")
         if env.get("HOME"):
             env.setdefault("TMPDIR", os.path.join(env["HOME"], "pw-tmp"))
             os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
@@ -2184,13 +2186,13 @@ def cmd_managed(args):
 
 
 def cmd_pw(args):
-    """playwright-cli with the managed proxy env and the live session name."""
+    """playwright-cli with the ledger's env (Chromium, managed proxy) and session name."""
     argv = list(args.argv)
     if argv and argv[0] == "--":
         argv = argv[1:]
     if not argv:
         die("usage: pw -- <playwright-cli args>")
-    session = os.environ.get("ARTEX_CRAWL_SESSION")
+    session = os.environ.get("ARTEX_CRAWL_SESSION") or args.session
     if not session:
         state = os.path.join(os.path.abspath(args.out), "state.json")
         try:
@@ -3033,7 +3035,9 @@ def main():
     s = sp.add_parser("managed", help="ARTEX managed crawl preflight (proxy identity, write policy)")
     s.set_defaults(fn=cmd_managed)
 
-    s = sp.add_parser("pw", help="run playwright-cli through the managed proxy: pw -- <args>")
+    s = sp.add_parser("pw", help="run playwright-cli with the right browser (and managed proxy): "
+                                 "pw [--session SES] -- <args>")
+    s.add_argument("--session", help="browser session (ignored in a managed crawl: ARTEX_CRAWL_SESSION wins)")
     s.add_argument("argv", nargs=argparse.REMAINDER); s.set_defaults(fn=cmd_pw)
 
     s = sp.add_parser("init", help="create a new run")

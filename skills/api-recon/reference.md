@@ -61,7 +61,7 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | `api --file F [--action A]` | manual fallback: record a saved `requests` output | `NEW …` lines |
 | `flow start|end [--name N] [--action A]` | rare: force a flow when the ledger did not detect one | `OK` |
 | `managed` | ARTEX managed crawl: first command of every intent (SKILL.md §1.1) | `MANAGED … write_policy=…` + `FRESH`/`RESUME`, `NOT_MANAGED`, or `ERROR` |
-| `pw -- <args>` | ARTEX managed crawl: every browser command (replaces `playwright-cli -s=…`) | playwright-cli output |
+| `pw [--session SES] -- <args>` | every browser command (`PW`); in a managed crawl the session comes from `ARTEX_CRAWL_SESSION` | playwright-cli output |
 
 Screenshots for evidence: `PW screenshot --filename=<OUT>/shots/<A>.png`, then
 pass `--screenshot shots/<A>.png` to `fail`.
@@ -166,7 +166,8 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | `harvest` cannot run at all | manual fallback: `PW requests --filter=<scope> > <OUT>/tmp/r.txt`, `CS api --file <OUT>/tmp/r.txt --action A`, `PW requests --clear`, `PW eval "location.href"`, `PW snapshot --filename=<OUT>/snaps/current.yaml`, `CS observe --url <url> --snapshot <OUT>/snaps/current.yaml --from A` |
 | The same flow keeps failing on one step | let the retry limit log it; do not loop by hand |
 | `grep '^VERSION' cs.py` is not `2.6`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
-| `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | set `PLAYWRIGHT_MCP_BROWSER=chromium` in the container environment (docker-compose `environment:`), then `docker compose up -d` |
+| `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | `playwright-cli` was called directly: use `PW` (`CS pw --session <SES> --`), which sets `PLAYWRIGHT_MCP_BROWSER=chromium` (an env var in docker-compose does not reach agents) |
+| `playwright-cli open` fails with "Executable doesn't exist … chromium-1255" | the image predates the Dockerfile line that installs `@playwright/cli`'s own Chromium: rebuild the image |
 | form POSTs / page loads missing from `api_list.txt` | newer playwright-cli hides navigations as "static"; v2.2+ re-reads with `--static` automatically, so check the VERSION |
 | `playwright-cli open` fails with "Running as root without --no-sandbox" | create `.playwright/cli.config.json` in the working directory: `{"browser":{"launchOptions":{"chromiumSandbox":false}}}` |
 | Refs look like `f1e13` instead of `e13` | normal after a reload or with frames; use them as given |
