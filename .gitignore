@@ -70,3 +70,6 @@ benchmark-results/
 # crawler-poc runtime output (session configs with ports/PIDs, proxy logs)
 crawler-poc/configs/
 crawler-poc/logs/
+crawler-poc/runtime/
+crawler-poc/.venv/
+crawler-poc/**/__pycache__/

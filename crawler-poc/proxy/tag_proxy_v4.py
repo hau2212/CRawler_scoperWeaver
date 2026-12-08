@@ -18,6 +18,40 @@ TARGET_URL = config["target_url"]
 ACCOUNT_TAG = config["account_tag"]
 ROLE_TAG = config["role_tag"]
 
+# Write policy (crawl console). Defaults keep the V6.2 behaviour: GET only, plus POST
+# to /login and /logout. write_allow lists POST paths that stay allowed under
+# read_only (exact path, or a prefix ending in "*": e.g. "/rest/user/login",
+# "/socket.io/*"). lab_full forwards every method: only for a lab you can reset.
+WRITE_POLICY = config.get("write_policy", "read_only")
+WRITE_ALLOW = config.get("write_allow") or ["/login", "/logout"]
+
+if WRITE_POLICY not in ("read_only", "lab_full"):
+    raise ValueError("Invalid write policy")
+
+if (
+    not isinstance(WRITE_ALLOW, list)
+    or len(WRITE_ALLOW) > 32
+    or not all(
+        isinstance(p, str) and p.startswith("/") and len(p) <= 256 and p.isascii()
+        for p in WRITE_ALLOW
+    )
+):
+    raise ValueError("Invalid write allow list")
+
+
+def write_allowed(method, path):
+    if method == "GET" or WRITE_POLICY == "lab_full":
+        return True
+    if method != "POST":
+        return False
+    for allowed in WRITE_ALLOW:
+        if allowed.endswith("*"):
+            if path.startswith(allowed[:-1]):
+                return True
+        elif path == allowed:
+            return True
+    return False
+
 def valid_lab_target(value):
     # Explicit local lab origins only; exclude other services and HTTPS.
     return isinstance(value, str) and re.fullmatch(
@@ -47,6 +81,7 @@ print(f"Project : {PROJECT_ID}")
 print(f"Target  : {TARGET_URL}")
 print(f"Account : {ACCOUNT_TAG}")
 print(f"Role    : {ROLE_TAG}")
+print(f"Writes  : {WRITE_POLICY} allow={','.join(WRITE_ALLOW)}")
 print("=" * 50)
 
 
@@ -71,6 +106,9 @@ IDENTITY = {
     "proxy_port": PROXY_PORT,
     "proxy_url": f"http://host.docker.internal:{PROXY_PORT}",
     "pid": os.getpid(),
+    # Extra keys: Artex and register_sessions.py compare only the fields above.
+    "write_policy": WRITE_POLICY,
+    "write_allow": WRITE_ALLOW,
 }
 
 def request(flow: http.HTTPFlow):
@@ -112,17 +150,12 @@ def request(flow: http.HTTPFlow):
 
     path = flow.request.path.split("?", 1)[0]
 
-    # Allow read-only operations and authentication
-    if not (
-        flow.request.method == "GET"
-        or (
-            flow.request.method == "POST"
-            and path in ("/login", "/logout")
-        )
-    ):
+    # Allow read-only operations and the configured authentication writes
+    if not write_allowed(flow.request.method, path):
         flow.response = http.Response.make(
             403, b"Operation not allowed"
         )
+        print(f"[DENIED] {flow.request.method} {path}")
         return
 
     # Remove legacy metadata headers

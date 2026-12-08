@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARTEX · Crawl Console</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+/* Same tokens as Artex web (web/src/app/globals.css, default preset). */
+:root {
+  --radius: 0.625rem;
+  --background: oklch(1 0 0); --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0); --primary: oklch(0.205 0 0); --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0); --muted: oklch(0.97 0 0); --muted-foreground: oklch(0.556 0 0);
+  --destructive: oklch(0.577 0.245 27.325); --border: oklch(0.922 0 0); --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0); --sidebar: oklch(0.985 0 0);
+  --ok: oklch(0.6 0.13 155); --warn: oklch(0.7 0.15 75); --info: oklch(0.55 0.17 255);
+  color-scheme: light;
+}
+.dark {
+  --background: oklch(0.145 0 0); --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0); --primary: oklch(0.922 0 0); --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0); --muted: oklch(0.269 0 0); --muted-foreground: oklch(0.708 0 0);
+  --destructive: oklch(0.704 0.191 22.216); --border: oklch(1 0 0 / 10%); --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0); --sidebar: oklch(0.205 0 0);
+  --ok: oklch(0.72 0.14 155); --warn: oklch(0.8 0.14 80); --info: oklch(0.7 0.14 255);
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  font-family: Geist, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  background: var(--background); color: var(--foreground); font-size: 14px; line-height: 1.5;
+  -webkit-font-smoothing: antialiased;
+}
+code, .mono { font-family: "Geist Mono", ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12.5px; }
+a { color: inherit; }
+.shell { display: grid; grid-template-columns: 240px 1fr; min-height: 100vh; }
+aside {
+  background: var(--sidebar); border-right: 1px solid var(--border); padding: 16px 12px;
+  position: sticky; top: 0; height: 100vh; display: flex; flex-direction: column; gap: 4px;
+}
+.brand { display: flex; align-items: center; gap: 10px; padding: 4px 8px 16px; }
+.logo { width: 32px; height: 32px; border-radius: 8px; background: var(--primary); color: var(--primary-foreground);
+  display: grid; place-items: center; font-weight: 600; }
+.brand b { display: block; font-size: 14px; } .brand span { font-size: 12px; color: var(--muted-foreground); }
+.nav-label { font-size: 12px; color: var(--muted-foreground); padding: 12px 8px 4px; }
+.nav a { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 6px; text-decoration: none; font-size: 14px; }
+.nav a:hover, .nav a.active { background: var(--secondary); }
+.nav .num { width: 20px; height: 20px; border-radius: 999px; border: 1px solid var(--border); display: grid; place-items: center;
+  font-size: 11px; color: var(--muted-foreground); }
+.nav a.done .num { background: var(--primary); color: var(--primary-foreground); border-color: var(--primary); }
+aside .foot { margin-top: auto; font-size: 12px; color: var(--muted-foreground); padding: 8px; display: grid; gap: 6px; }
+main { padding: 0 32px 48px; min-width: 0; }
+header.top { display: flex; align-items: center; gap: 12px; height: 56px; border-bottom: 1px solid var(--border); margin: 0 -32px 24px; padding: 0 32px;
+  position: sticky; top: 0; background: color-mix(in oklch, var(--background) 92%, transparent); backdrop-filter: blur(6px); z-index: 5; }
+header.top h1 { font-size: 15px; font-weight: 600; margin: 0; }
+header.top .sp { flex: 1; }
+h2 { font-size: 18px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+.sub { color: var(--muted-foreground); margin: 0 0 16px; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: calc(var(--radius) + 4px); padding: 20px; }
+.card + .card { margin-top: 16px; }
+.section { margin-bottom: 32px; scroll-margin-top: 72px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+.field { display: grid; gap: 6px; margin-bottom: 14px; }
+.field label { font-weight: 500; font-size: 13px; }
+.hint { font-size: 12px; color: var(--muted-foreground); }
+input[type=text], textarea, select {
+  width: 100%; font: inherit; color: inherit; background: transparent; border: 1px solid var(--input);
+  border-radius: calc(var(--radius) - 2px); padding: 7px 10px; outline: none; transition: box-shadow .15s, border-color .15s;
+}
+textarea { font-family: "Geist Mono", ui-monospace, monospace; font-size: 12.5px; min-height: 76px; resize: vertical; }
+input:focus-visible, textarea:focus-visible, select:focus-visible, button:focus-visible {
+  border-color: var(--ring); box-shadow: 0 0 0 3px color-mix(in oklch, var(--ring) 45%, transparent);
+}
+.btn { font: inherit; font-weight: 500; font-size: 13px; display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 14px;
+  border-radius: calc(var(--radius) - 2px); border: 1px solid transparent; cursor: pointer; background: var(--primary); color: var(--primary-foreground); outline: none; }
+.btn:hover { opacity: .9; }
+.btn.outline { background: transparent; color: inherit; border-color: var(--border); }
+.btn.outline:hover { background: var(--secondary); opacity: 1; }
+.btn.ghost { background: transparent; color: inherit; }
+.btn.ghost:hover { background: var(--secondary); }
+.btn.danger { background: transparent; color: var(--destructive); border-color: var(--border); }
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12.5px; }
+.btn[disabled] { opacity: .45; pointer-events: none; }
+.row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.acc-row { display: grid; grid-template-columns: 1fr 1fr 34px; gap: 8px; margin-bottom: 8px; }
+.seg { display: inline-flex; border: 1px solid var(--border); border-radius: calc(var(--radius) - 2px); padding: 2px; gap: 2px; }
+.seg label { padding: 4px 12px; border-radius: 6px; cursor: pointer; font-size: 13px; }
+.seg input { display: none; }
+.seg input:checked + span { font-weight: 600; }
+.seg label:has(input:checked) { background: var(--secondary); }
+.badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; padding: 1px 8px; border-radius: 999px;
+  border: 1px solid var(--border); white-space: nowrap; }
+.badge::before { content: ""; width: 6px; height: 6px; border-radius: 999px; background: var(--muted-foreground); }
+.badge.ok::before { background: var(--ok); } .badge.warn::before { background: var(--warn); }
+.badge.err::before { background: var(--destructive); } .badge.info::before { background: var(--info); }
+.badge.plain::before { display: none; }
+table { width: 100%; border-collapse: collapse; }
+th { text-align: left; font-weight: 500; color: var(--muted-foreground); font-size: 12.5px; padding: 8px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; }
+td { padding: 9px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+tr:last-child td { border-bottom: 0; }
+.tbl { border: 1px solid var(--border); border-radius: var(--radius); overflow: auto; }
+.batch-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; margin-bottom: 14px; }
+.batch-head .meta { color: var(--muted-foreground); font-size: 12.5px; }
+.empty { border: 1px dashed var(--border); border-radius: calc(var(--radius) + 4px); padding: 32px; text-align: center; color: var(--muted-foreground); }
+.alert { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px; font-size: 13px; margin-bottom: 16px; display: flex; gap: 10px; }
+.alert.err { border-color: color-mix(in oklch, var(--destructive) 45%, transparent); color: var(--destructive); }
+.alert.warn { border-color: color-mix(in oklch, var(--warn) 55%, transparent); }
+.why { font-size: 13px; color: var(--muted-foreground); }
+.why summary { cursor: pointer; color: var(--foreground); font-weight: 500; }
+.why ol, .why ul { padding-left: 18px; margin: 8px 0; } .why li { margin: 4px 0; }
+.stats { display: flex; gap: 14px; font-size: 12.5px; color: var(--muted-foreground); }
+.stats b { color: var(--foreground); font-weight: 600; }
+.drawer { position: fixed; inset: 0 0 0 auto; width: min(720px, 100%); background: var(--background); border-left: 1px solid var(--border);
+  box-shadow: -12px 0 32px rgb(0 0 0 / .08); transform: translateX(100%); transition: transform .2s; z-index: 20; display: flex; flex-direction: column; }
+.drawer.open { transform: none; }
+.drawer .dh { padding: 16px 20px; border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 10px; }
+.drawer .db { padding: 16px 20px; overflow: auto; flex: 1; display: grid; gap: 16px; align-content: start; }
+pre.log { margin: 0; background: var(--muted); border-radius: var(--radius); padding: 12px; max-height: 320px; overflow: auto; font-size: 12px;
+  font-family: "Geist Mono", ui-monospace, monospace; white-space: pre-wrap; word-break: break-all; }
+.toast { position: fixed; bottom: 20px; right: 20px; background: var(--primary); color: var(--primary-foreground); padding: 10px 16px; border-radius: var(--radius);
+  font-size: 13px; opacity: 0; transform: translateY(8px); transition: .2s; z-index: 30; max-width: 420px; }
+.toast.show { opacity: 1; transform: none; } .toast.err { background: var(--destructive); color: white; }
+.kbd { font-family: "Geist Mono", monospace; font-size: 12px; background: var(--muted); padding: 1px 6px; border-radius: 4px; }
+.flow { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 12px 0 4px; }
+.flow div { border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 12px; font-size: 12.5px; color: var(--muted-foreground); }
+.flow b { display: block; color: var(--foreground); font-size: 13px; margin-bottom: 2px; }
+@media (max-width: 900px) { .shell { grid-template-columns: 1fr; } aside { display: none; } .grid2, .flow { grid-template-columns: 1fr; } main { padding: 0 16px 40px; } header.top { margin: 0 -16px 20px; padding: 0 16px; } }
+</style>
+</head>
+<body>
+<div class="shell">
+  <aside>
+    <div class="brand"><div class="logo">A</div><div><b>ARTEX</b><span>Crawl Console</span></div></div>
+    <div class="nav-label">Quy trình</div>
+    <nav class="nav">
+      <a href="#step1" id="nav1"><span class="num">1</span>Proxy &amp; tài khoản</a>
+      <a href="#step2" id="nav2"><span class="num">2</span>Đăng ký với Artex</a>
+      <a href="#step3" id="nav3"><span class="num">3</span>Tạo task trong Artex</a>
+    </nav>
+    <div class="nav-label">Khác</div>
+    <nav class="nav">
+      <a href="#why">Vì sao có console này</a>
+      <a href="http://localhost:8787/function/tasks" target="_blank" rel="noopener">Mở Artex ↗</a>
+    </nav>
+    <div class="foot">
+      <div>Artex: <span id="artexBadge" class="badge">…</span></div>
+      <div>Upstream: <code id="upstream">…</code></div>
+      <button class="btn ghost sm" id="themeBtn" type="button">Giao diện sáng/tối</button>
+    </div>
+  </aside>
+
+  <main>
+    <header class="top">
+      <h1>API Crawling · chuẩn bị session</h1>
+      <div class="sp"></div>
+      <span class="hint" id="lastSync"></span>
+      <button class="btn outline sm" id="refreshBtn" type="button">Làm mới</button>
+    </header>
+
+    <div id="authAlert" class="alert err" hidden>Thiếu token. Mở đúng đường link <span class="kbd">http://127.0.0.1:8790/#token=…</span> in ra trong terminal khi chạy console.</div>
+    <div id="artexAlert" class="alert warn" hidden></div>
+
+    <!-- WHY -->
+    <section class="section" id="why">
+      <div class="card">
+        <details class="why" open>
+          <summary>Console này làm gì và vì sao tách khỏi Artex?</summary>
+          <div class="flow">
+            <div><b>1 · Proxy</b>Mỗi tài khoản có một proxy riêng gắn <code>X-Account-Tag</code> / <code>X-Role-Tag</code> vào mọi request.</div>
+            <div><b>2 · Đăng ký</b>Console kiểm danh tính proxy rồi ghi session vào <code>/app/data/crawl-sessions</code> của Artex.</div>
+            <div><b>3 · Task</b>Trong Artex → Tasks → API Crawling: nạp manifest, nhập mật khẩu, tạo task.</div>
+            <div><b>4 · Crawl</b>Worker chạy skill <code>api-recon</code>, trình duyệt đi qua proxy của đúng tài khoản.</div>
+          </div>
+          <ul>
+            <li><b>Ranh giới tin cậy:</b> session chỉ được tạo từ máy người vận hành, ngoài container. Agent trong Artex không thể tự tạo hay sửa session, nên không thể tự đổi sang tài khoản/role khác.</li>
+            <li><b>Gộp 2 bước cũ:</b> trước đây phải chạy <code>proxy_manager.py</code> rồi <code>register_sessions.py</code> rồi copy manifest bằng tay (và chỉ chạy được trên Linux). Console làm cả ba, chạy được trên Windows lẫn Linux.</li>
+            <li><b>Mỗi session chỉ dùng một lần:</b> Artex khoá session khi tạo task. Muốn crawl lại thì tạo batch mới.</li>
+            <li><b>Chính sách ghi:</b> mặc định chỉ cho GET và POST tới các đường dẫn đăng nhập. Chọn <i>Lab đầy đủ</i> chỉ khi lab có thể reset (ví dụ Juice Shop).</li>
+          </ul>
+        </details>
+      </div>
+    </section>
+
+    <!-- STEP 1 -->
+    <section class="section" id="step1">
+      <h2>Bước 1 · Tạo proxy cho tài khoản</h2>
+      <p class="sub">Mỗi tài khoản test một proxy, một cổng (8081–8180). Mật khẩu không nhập ở đây: nhập trong Artex ở bước 3.</p>
+      <form class="card" id="createForm" autocomplete="off">
+        <div class="grid2">
+          <div class="field">
+            <label for="project">Project ID</label>
+            <input type="text" id="project" placeholder="juice-shop" required>
+            <span class="hint">Dùng làm RUN_ID của skill api-recon. Chữ, số, <code>-</code>, <code>_</code>.</span>
+          </div>
+          <div class="field">
+            <label for="target">Target lab</label>
+            <input type="text" id="target" value="http://host.docker.internal:5000" required>
+            <span class="hint">Chính sách V6.2: chỉ <code>http://host.docker.internal:5000</code> hoặc cổng 5100–5199.</span>
+          </div>
+        </div>
+
+        <div class="field">
+          <label>Tài khoản (tối đa 2)</label>
+          <div id="accounts"></div>
+          <div class="row"><button class="btn outline sm" type="button" id="addAcc">+ Thêm tài khoản</button>
+            <span class="hint">Account tag là username đăng nhập (ví dụ <code>admin</code>), role tag là vai trò (<code>admin</code>, <code>user</code>…).</span></div>
+        </div>
+
+        <div class="grid2">
+          <div class="field">
+            <label>Chính sách ghi</label>
+            <div class="seg" role="radiogroup">
+              <label><input type="radio" name="policy" value="read_only" checked><span>Chỉ đọc</span></label>
+              <label><input type="radio" name="policy" value="lab_full"><span>Lab đầy đủ</span></label>
+            </div>
+            <span class="hint" id="policyHint"></span>
+          </div>
+          <div class="field">
+            <label for="allow">POST được phép (khi chỉ đọc)</label>
+            <textarea id="allow" spellcheck="false">/login
+/logout</textarea>
+            <div class="row">
+              <button class="btn ghost sm" type="button" data-preset="v62">Mặc định V6.2</button>
+              <button class="btn ghost sm" type="button" data-preset="juice">Juice Shop</button>
+              <span class="hint">Mỗi dòng một đường dẫn; kết thúc bằng <code>*</code> để cho cả nhánh.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="row" style="justify-content:flex-end">
+          <button class="btn" type="submit" id="createBtn">Tạo proxy</button>
+        </div>
+      </form>
+    </section>
+
+    <!-- STEP 2 -->
+    <section class="section" id="step2">
+      <h2>Bước 2 · Đăng ký với Artex và theo dõi</h2>
+      <p class="sub">Đăng ký ghi session vào Artex (không bao giờ ghi đè). Sau đó tải manifest để nạp vào form API Crawling.</p>
+      <div id="batches"></div>
+    </section>
+
+    <!-- STEP 3 -->
+    <section class="section" id="step3">
+      <h2>Bước 3 · Tạo task trong Artex</h2>
+      <div class="card why">
+        <ol>
+          <li>Mở <a href="http://localhost:8787/function/tasks" target="_blank" rel="noopener">Artex → Tasks</a>, chọn <b>API Crawling</b>.</li>
+          <li>Nạp file <code>sessions-&lt;batch&gt;.json</code> vừa tải ở bước 2. Artex kiểm lại danh tính từng proxy.</li>
+          <li>Nhập mật khẩu cho từng tài khoản (chỉ lưu trong Artex, dạng task credential), rồi tạo task.</li>
+          <li>Mỗi tài khoản thành một task <code>V6-CRAWL-&lt;account&gt;-&lt;role&gt;</code>; worker gọi skill <code>api-recon</code>. Quay lại đây bấm <b>Theo dõi</b> để xem request đi qua proxy.</li>
+        </ol>
+      </div>
+    </section>
+  </main>
+</div>
+
+<div class="drawer" id="drawer" aria-hidden="true">
+  <div class="dh">
+    <div style="flex:1"><b id="dTitle">Theo dõi</b><div class="hint" id="dSub"></div></div>
+    <label class="hint row"><input type="checkbox" id="dAuto" checked> Tự làm mới</label>
+    <button class="btn ghost sm" id="dClose" type="button">Đóng</button>
+  </div>
+  <div class="db">
+    <div class="stats" id="dStats"></div>
+    <div>
+      <div class="nav-label" style="padding-left:0">Endpoint đã đi qua proxy</div>
+      <div class="tbl"><table><thead><tr><th>Method</th><th>Path</th><th>Số lần</th><th>Kết quả</th></tr></thead><tbody id="dEps"></tbody></table></div>
+    </div>
+    <div>
+      <div class="nav-label" style="padding-left:0">Log proxy (80 dòng cuối)</div>
+      <pre class="log" id="dLog"></pre>
+    </div>
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const $ = (s, r = document) => r.querySelector(s);
+const esc = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// ---- token: from the URL hash once, then kept for this tab only
+(function () {
+  const m = location.hash.match(/token=([A-Za-z0-9_-]+)/);
+  if (m) { sessionStorage.setItem("consoleToken", m[1]); history.replaceState(null, "", location.pathname); }
+})();
+const TOKEN = sessionStorage.getItem("consoleToken") || "";
+
+async function api(method, path, body) {
+  const res = await fetch(path, {
+    method, headers: { "X-Console-Token": TOKEN, ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (res.status === 401) { $("#authAlert").hidden = false; throw new Error("Thiếu token"); }
+  const data = res.headers.get("Content-Type")?.includes("json") ? await res.json() : await res.text();
+  if (!res.ok) throw new Error(data?.error || ("HTTP " + res.status));
+  return data;
+}
+
+let toastTimer;
+function toast(msg, err) {
+  const t = $("#toast"); t.textContent = msg; t.className = "toast show" + (err ? " err" : "");
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = "toast"), err ? 6000 : 3000);
+}
+
+// ---- theme (same choice as Artex: class "dark" on <html>)
+const theme = localStorage.getItem("consoleTheme") || (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+document.documentElement.classList.toggle("dark", theme === "dark");
+$("#themeBtn").onclick = () => {
+  const d = document.documentElement.classList.toggle("dark");
+  localStorage.setItem("consoleTheme", d ? "dark" : "light");
+};
+
+// ---- step 1 form
+function addAccount(acc = "", role = "") {
+  const box = $("#accounts");
+  if (box.children.length >= 2) return toast("Form API Crawling của Artex nhận tối đa 2 tài khoản mỗi lần.", true);
+  const row = document.createElement("div");
+  row.className = "acc-row";
+  row.innerHTML = `<input type="text" placeholder="Account tag (username)" class="acc" value="${esc(acc)}" required>
+    <input type="text" placeholder="Role tag" class="role" value="${esc(role)}" required>
+    <button class="btn ghost sm" type="button" title="Bỏ tài khoản này" aria-label="Bỏ tài khoản">✕</button>`;
+  row.querySelector("button").onclick = () => { if (box.children.length > 1) row.remove(); };
+  box.appendChild(row);
+}
+addAccount("admin", "admin");
+$("#addAcc").onclick = () => addAccount();
+
+const PRESETS = { v62: "/login\n/logout", juice: "/rest/user/login\n/socket.io/*" };
+document.querySelectorAll("[data-preset]").forEach((b) => (b.onclick = () => ($("#allow").value = PRESETS[b.dataset.preset])));
+
+function policyHint() {
+  const full = document.querySelector("input[name=policy]:checked").value === "lab_full";
+  $("#policyHint").textContent = full
+    ? "Mọi method (POST/PUT/DELETE…) đều đi qua. Chỉ dùng cho lab reset được; skill vẫn để thao tác phá huỷ chạy cuối."
+    : "GET đi qua; POST chỉ tới các đường dẫn bên phải. Mọi thứ khác bị proxy chặn (403) và ghi [DENIED].";
+  $("#allow").disabled = full;
+}
+document.querySelectorAll("input[name=policy]").forEach((r) => (r.onchange = policyHint));
+policyHint();
+
+$("#createForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const btn = $("#createBtn");
+  btn.disabled = true; btn.textContent = "Đang bật proxy…";
+  try {
+    const accounts = [...document.querySelectorAll(".acc-row")].map((r) => ({
+      account_tag: r.querySelector(".acc").value.trim(), role_tag: r.querySelector(".role").value.trim() }));
+    const b = await api("POST", "/api/batches", {
+      project_id: $("#project").value.trim(), target_url: $("#target").value.trim(),
+      write_policy: document.querySelector("input[name=policy]:checked").value,
+      write_allow: $("#allow").value.split("\n").map((s) => s.trim()).filter(Boolean), accounts });
+    toast(`Đã bật ${b.sessions.length} proxy. Tiếp theo: đăng ký với Artex.`);
+    await refresh();
+    location.hash = "#step2";
+  } catch (err) { toast(err.message, true); }
+  finally { btn.disabled = false; btn.textContent = "Tạo proxy"; }
+};
+
+// ---- step 2 list
+function artexState(s) {
+  if (s.artex?.task_id) return `<span class="badge info">Đã gắn task</span> <code class="hint">${esc(s.artex.task_id.slice(0, 8))}</code>`;
+  if (s.artex?.reserved) return `<span class="badge info">Đã giữ chỗ</span>`;
+  if (s.artex?.registered || s.registered_at) return `<span class="badge ok">Đã đăng ký</span>`;
+  return `<span class="badge">Chưa đăng ký</span>`;
+}
+
+function renderBatches(state) {
+  const box = $("#batches");
+  if (!state.batches.length) {
+    box.innerHTML = `<div class="empty">Chưa có batch nào. Tạo proxy ở bước 1.</div>`;
+    return;
+  }
+  box.innerHTML = state.batches.map((b) => {
+    const allReg = b.sessions.every((s) => s.registered_at);
+    const running = b.sessions.some((s) => s.running);
+    const st = b.state === "running" ? `<span class="badge ok">Đang chạy</span>`
+      : b.state === "failed" ? `<span class="badge err">Lỗi</span>` : `<span class="badge">Đã dừng</span>`;
+    const policy = b.write_policy === "lab_full" ? `<span class="badge warn">Lab đầy đủ</span>`
+      : `<span class="badge plain" title="${esc(b.write_allow.join(", "))}">Chỉ đọc · POST ${esc(b.write_allow.join(", "))}</span>`;
+    const rows = b.sessions.map((s) => `
+      <tr>
+        <td><b>${esc(s.account_tag)}</b><div class="hint">${esc(s.role_tag)}</div></td>
+        <td><code>${esc(s.session_id)}</code></td>
+        <td><code>:${esc(s.proxy_port)}</code></td>
+        <td>${s.running ? `<span class="badge ok">Chạy</span>` : `<span class="badge">Dừng</span>`}</td>
+        <td>${artexState(s)}</td>
+        <td><div class="stats"><span><b>${s.stats.tagged}</b> tag</span><span><b>${s.stats.denied}</b> chặn</span><span><b>${s.endpoint_count}</b> endpoint</span></div></td>
+        <td style="text-align:right"><button class="btn outline sm" data-mon="${esc(s.session_id)}" data-label="${esc(s.account_tag + " · " + s.role_tag + " · :" + s.proxy_port)}">Theo dõi</button></td>
+      </tr>`).join("");
+    return `<div class="card">
+      <div class="batch-head">
+        <div>
+          <div class="row"><b>${esc(b.project_id)}</b>${st}${policy}</div>
+          <div class="meta">${esc(b.target_url)} · batch <code>${esc(b.id)}</code> · ${esc(b.created_at.replace("T", " "))}</div>
+        </div>
+        <div class="row">
+          <button class="btn sm" data-act="register" data-id="${esc(b.id)}" ${allReg || !running ? "disabled" : ""}>${allReg ? "Đã đăng ký" : "Đăng ký với Artex"}</button>
+          <button class="btn outline sm" data-act="manifest" data-id="${esc(b.id)}" ${allReg ? "" : "disabled"}>Tải manifest</button>
+          ${running ? `<button class="btn danger sm" data-act="stop" data-id="${esc(b.id)}">Dừng proxy</button>`
+                    : `<button class="btn ghost sm" data-act="delete" data-id="${esc(b.id)}">Xoá</button>`}
+        </div>
+      </div>
+      <div class="tbl"><table>
+        <thead><tr><th>Tài khoản</th><th>Session</th><th>Cổng</th><th>Proxy</th><th>Artex</th><th>Lưu lượng</th><th></th></tr></thead>
+        <tbody>${rows}</tbody></table></div>
+    </div>`;
+  }).join("");
+}
+
+$("#batches").addEventListener("click", async (e) => {
+  const mon = e.target.closest("[data-mon]");
+  if (mon) return openMonitor(mon.dataset.mon, mon.dataset.label);
+  const btn = e.target.closest("[data-act]");
+  if (!btn) return;
+  const { act, id } = btn.dataset;
+  try {
+    if (act === "manifest") {
+      const res = await fetch(`/api/batches/${id}/manifest`, { headers: { "X-Console-Token": TOKEN } });
+      if (!res.ok) throw new Error((await res.json()).error);
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(await res.blob());
+      a.download = `sessions-${id}.json`; a.click(); URL.revokeObjectURL(a.href);
+      toast("Đã tải manifest. Nạp file này trong Artex → Tasks → API Crawling.");
+      return;
+    }
+    if (act === "delete" && !confirm("Xoá batch này khỏi console? Session đã đăng ký trong Artex vẫn giữ nguyên.")) return;
+    if (act === "stop" && !confirm("Dừng proxy? Task đang crawl qua proxy này sẽ mất kết nối, và session không bật lại được.")) return;
+    btn.disabled = true;
+    await api("POST", `/api/batches/${id}/${act}`);
+    toast({ register: "Đã đăng ký với Artex. Tải manifest để tạo task.", stop: "Đã dừng proxy.", delete: "Đã xoá batch." }[act]);
+  } catch (err) { toast(err.message, true); }
+  await refresh();
+});
+
+// ---- monitor drawer
+let monId = null, monTimer = null;
+async function loadMonitor() {
+  if (!monId) return;
+  try {
+    const m = await api("GET", `/api/sessions/${monId}/monitor`);
+    $("#dStats").innerHTML = `<span><b>${m.stats.tagged}</b> request đã gắn tag</span><span><b>${m.stats.denied}</b> bị chặn (chính sách ghi)</span><span><b>${m.stats.blocked}</b> ngoài phạm vi</span>`;
+    $("#dEps").innerHTML = m.endpoints.length ? m.endpoints.map((e) => `<tr><td><code>${esc(e.method)}</code></td><td><code>${esc(e.path)}</code></td><td>${e.count}</td>
+      <td>${e.denied ? `<span class="badge err">Bị chặn</span>` : `<span class="badge ok">Đi qua</span>`}</td></tr>`).join("")
+      : `<tr><td colspan="4" class="hint">Chưa có request nào. Khi task crawl chạy, endpoint sẽ hiện ở đây.</td></tr>`;
+    const log = $("#dLog"), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+    log.textContent = m.tail.join("\n") || "(log trống)";
+    if (atBottom) log.scrollTop = log.scrollHeight;
+  } catch (err) { $("#dLog").textContent = err.message; }
+}
+function openMonitor(id, label) {
+  monId = id; $("#dTitle").textContent = "Theo dõi " + label; $("#dSub").textContent = "session " + id;
+  $("#drawer").classList.add("open"); $("#drawer").setAttribute("aria-hidden", "false");
+  loadMonitor(); clearInterval(monTimer);
+  monTimer = setInterval(() => $("#dAuto").checked && loadMonitor(), 3000);
+}
+function closeMonitor() {
+  monId = null; clearInterval(monTimer);
+  $("#drawer").classList.remove("open"); $("#drawer").setAttribute("aria-hidden", "true");
+}
+$("#dClose").onclick = closeMonitor;
+document.addEventListener("keydown", (e) => e.key === "Escape" && closeMonitor());
+
+// ---- state polling
+async function refresh() {
+  try {
+    const s = await api("GET", "/api/state");
+    $("#upstream").textContent = s.upstream;
+    const badge = $("#artexBadge");
+    badge.className = "badge " + (s.artex.ok ? "ok" : "err");
+    badge.textContent = s.artex.ok ? (s.artex.mode === "docker" ? "Docker" : "Thư mục") : "Không kết nối";
+    const alert = $("#artexAlert");
+    alert.hidden = s.artex.ok; alert.textContent = s.artex.ok ? "" : "Không đọc được trạng thái Artex: " + (s.artex.error || "");
+    renderBatches(s);
+    const any = s.batches.length > 0, reg = s.batches.some((b) => b.sessions.every((x) => x.registered_at));
+    const tasked = s.batches.some((b) => b.sessions.some((x) => x.artex?.task_id));
+    $("#nav1").classList.toggle("done", any); $("#nav2").classList.toggle("done", reg); $("#nav3").classList.toggle("done", tasked);
+    $("#lastSync").textContent = "Cập nhật " + new Date().toLocaleTimeString("vi-VN");
+  } catch (err) { if (TOKEN) toast(err.message, true); }
+}
+$("#refreshBtn").onclick = refresh;
+if (!TOKEN) $("#authAlert").hidden = false;
+refresh();
+setInterval(() => document.visibilityState === "visible" && refresh(), 5000);
+</script>
+</body>
+</html>

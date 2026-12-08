@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "2.5"
+VERSION = "2.6"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -339,6 +339,13 @@ class Store:
                 die(f"no state at {self.path}; run `init` first")
             with open(self.path) as f:
                 self.d = json.load(f)
+            # ARTEX managed crawl: every worker intent gets its own browser session name
+            # (ARTEX_CRAWL_SESSION = <session>-<worker>). Follow it so a ledger started by
+            # an earlier intent keeps driving the browser of the current one.
+            live = os.environ.get("ARTEX_CRAWL_SESSION")
+            if write and live and self.d.get("meta", {}).get("session") != live:
+                self.d["meta"].setdefault("sessions_seen", []).append(self.d["meta"].get("session"))
+                self.d["meta"]["session"] = live
             yield self
             if write:
                 tmp = self.path + ".tmp"
@@ -668,7 +675,7 @@ def cmd_init(args):
             "strategy": args.strategy, "destructive": args.destructive,
             "allow_password_change": args.allow_password_change,
             "anon_sweep": not args.no_anon_sweep,
-            "session": args.session or f"crawl-{args.role}",
+            "session": args.session or os.environ.get("ARTEX_CRAWL_SESSION") or f"crawl-{args.role}",
             "auth_marker": args.auth_marker, "login_url_re": args.login_url_re,
             "reference": os.path.abspath(args.reference) if args.reference else None,
             "settle": args.settle,
@@ -2114,9 +2121,25 @@ def upload_files():
     return out
 
 
+def pw_env():
+    """Environment for playwright-cli. In an ARTEX managed crawl the browser must go
+    through the tagging proxy (ARTEX_CRAWL_PROXY); set it here so a browser the ledger
+    (re)opens is never launched without it."""
+    env = dict(os.environ)
+    proxy = env.get("ARTEX_CRAWL_PROXY")
+    if proxy:
+        env["PLAYWRIGHT_MCP_PROXY_SERVER"] = proxy
+        env.setdefault("PLAYWRIGHT_MCP_PROXY_BYPASS", "<-loopback>")
+        env.setdefault("PLAYWRIGHT_MCP_BROWSER", "chromium")
+        if env.get("HOME"):
+            env.setdefault("TMPDIR", os.path.join(env["HOME"], "pw-tmp"))
+            os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
+    return env
+
+
 def _pw_raw(cmd, timeout):
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=pw_env())
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except FileNotFoundError:
         return 127, "playwright-cli not found in PATH"
