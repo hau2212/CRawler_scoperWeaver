@@ -264,15 +264,22 @@ RUN set -eux; \
 # install line); without it neither can launch a browser. All three packages are
 # pinned; upgrade deliberately.
 ARG PLAYWRIGHT_MCP_VERSION=0.0.83
-ARG PLAYWRIGHT_CLI_VERSION=0.1.22
+# 0.1.25: the api-recon skill (UI crawler) needs the `requests` command it was tested with.
+ARG PLAYWRIGHT_CLI_VERSION=0.1.25
 ARG PLAYWRIGHT_VERSION=1.64.1
 # playwright-core's exports map hides cli.js from require.resolve, so run the
 # binary npm links for @playwright/mcp instead: it is the copy MCP actually
 # loads, and it installs the Chromium revision that copy expects.
+# @playwright/cli 0.1.25 bundles a newer playwright-core (Chromium revision 1255,
+# not the 1248 of playwright 1.64.1 / MCP): install that build too, by path, or
+# `playwright-cli open` fails with "Executable doesn't exist". The CLI defaults to
+# the Google Chrome channel, which the image does not ship: the api-recon ledger
+# and the playwright-cli skill run it with PLAYWRIGHT_MCP_BROWSER=chromium.
 RUN npm install -g "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" "@playwright/cli@${PLAYWRIGHT_CLI_VERSION}" "playwright@${PLAYWRIGHT_VERSION}" \
     && playwright-cli --help \
     && playwright install --with-deps chromium \
     && "$(npm root -g)/@playwright/mcp/node_modules/.bin/playwright-core" install chromium \
+    && node "$(npm root -g)/@playwright/cli/node_modules/playwright-core/cli.js" install chromium \
     && rm -rf /var/lib/apt/lists/*
 # Agent processes run as the executor with HOME and XDG_CACHE_HOME in the data
 # directory (server/execpriv_unix.go); the browsers installed above stay in root's

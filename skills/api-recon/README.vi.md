@@ -1,0 +1,131 @@
+# api-recon (UI API crawler v2.6): hướng dẫn cho người dùng
+
+Skill `api-recon` của repo này là bản ui-api-crawler v2.6, thay cho bản api-recon cũ
+(đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
+của từng role và không còn phân tích JS tĩnh.
+
+Đây là skill cho ScopeWeaver. Agent duyệt web đã đăng nhập theo từng role và thu thập
+toàn bộ API mà giao diện gọi ra. Bản này giải quyết các vấn đề 1, 3, 4, 5, 6 trong báo cáo
+"Các vấn đề cần giải quyết khi crawl API bằng ScopeWeaver".
+
+| Vấn đề | Cách skill giải quyết |
+|---|---|
+| 1. BFS + DFS | Ledger `crawlstate.py` giữ hàng đợi BFS (toàn app) và stack DFS (bên trong luồng nhiều bước). Phần tử được sắp từ trên xuống, trái qua. Có chống lặp theo chữ ký màn hình; header/nav/footer và thẻ cùng loại được gộp; nhánh không còn sinh API mới thì bị đánh dấu cạn |
+| 3. Chỉ sửa/xóa dữ liệu tự tạo | Có 3 lớp. (1) Sổ sở hữu tự động: lấy `id` từ response của mọi lệnh tạo thành công. (2) Chốt chặn trong trình duyệt: chặn DELETE/PUT/PATCH nhắm vào id không có trong sổ, và chặn mọi lệnh ghi khi đang thao tác sửa/xóa; request bị chặn vẫn được ghi lại để biết endpoint, nhưng không tới server. (3) Agent dùng `owncheck --pick` để chọn đúng dòng mình tạo; nếu chưa có thì tạo trước rồi mới sửa/xóa. Thao tác hàng loạt không bao giờ chạy. Lệnh ghi nào lọt qua sẽ bị phát hiện là vi phạm, và mọi thao tác sửa/xóa còn lại bị tắt |
+| 4. Ghi luồng thất bại | Mọi hành động phải kết thúc bằng một kết luận. `failed_flows.jsonl` và `failed_summary.md` phân loại violation / failed / blocked / skipped / finding |
+| 5. Logout sau cùng | Logout, đổi mật khẩu, xóa tài khoản đều bị hoãn tới cuối. Chỉ chạy 1 lần logout, và nó là thao tác cuối cùng. Nếu mất phiên giữa chừng thì tự đăng nhập lại (chốt chặn được cài lại theo) |
+| 6. Nút không dùng được và phụ thuộc dữ liệu | Thang chẩn đoán 6 bước, `need` / `produce` / `consume`, mục tiêu phụ, hàng chờ tự đánh thức, lượt quét cuối. Nút xuất hiện muộn trên một trang đã biết vẫn được bổ sung vào |
+
+Chưa thuộc phạm vi bản này: vấn đề 2 (CAPTCHA). Skill chỉ phát hiện CAPTCHA và ghi log.
+
+## Cài đặt
+
+Skill nằm sẵn trong repo tại `skills/api-recon/`; image copy nó vào `/app/skills/api-recon`,
+và `docker-compose.yml` mount `./skills` đè lên nên sửa skill không cần build lại image:
+
+```bash
+docker compose restart artex
+docker compose exec artex ls /app/skills/api-recon/scripts     # phải thấy crawlstate.py
+docker compose exec artex playwright-cli --help | grep requests # phải có lệnh requests (playwright-cli >= 0.1.25)
+```
+
+`crawlstate.py` dùng `fcntl` nên chỉ chạy trong container Linux, không chạy trực tiếp trên Windows.
+
+Trong System settings của ScopeWeaver, đặt số worker = 1 khi chạy task crawl.
+
+## Tạo task (ô "test target and objectives")
+
+```
+Use the api-recon skill.
+
+TARGET_URL  = http://localhost:3000/#/
+SCOPE       = localhost:3000
+ROLE        = admin
+ROLE_RANK   = 0
+ACCOUNT     = { email: admin@juice-sh.op, password: <mật khẩu> }
+RUN_ID      = jshop-01
+LAB         = yes
+DESTRUCTIVE = late
+LAB_CAPTCHA = deny
+MAX_ACTIONS = 600
+```
+
+`DESTRUCTIVE` có 3 giá trị:
+- `late` (mặc định): chỉ sửa/xoá dữ liệu do chính lần chạy tạo, có guard trong trình duyệt chặn phần còn lại.
+- `free`: **chế độ đo độ phủ trên lab**, không chặn gì. Form sửa chạy ngay trong lúc crawl; nút xoá và thao tác hàng loạt chạy ở cuối (sau tất cả luồng khác), trên bất kỳ bản ghi nào. Chỉ dùng với lab reset được.
+- `skip`: không sửa/xoá gì (môi trường thật).
+
+Với role thấp hơn, tạo task mới: đổi `ROLE`, `ROLE_RANK`, `ACCOUNT` và thêm dòng
+`REFERENCE = /app/data/exec-home/crawl/jshop-01/admin/state.json`.
+
+## Kết quả
+
+Kết quả nằm trong container tại `/app/data/exec-home/crawl/<RUN_ID>/<ROLE>/` (thư mục home của agent; agent không được ghi thẳng vào `/app/data`). Nếu `data/` được bind-mount thì trên máy bạn là `./data/exec-home/crawl/...`; nếu dùng volume (Windows) thì xem bằng `docker compose exec artex ls /app/data/exec-home/crawl`. Gồm:
+`api_list.txt`, `api_list.xlsx` (danh sách API kèm tham số, cả tham số ẩn), `summary.md` (có mục Ownership và các API trả 5xx), `failed_summary.md`, `failed_flows.jsonl`,
+`owned_resources.json`, `hidden_by_role.json` (chỉ có ở role thấp), và `req/` (request/response mẫu).
+
+Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
+- `Write guard: verified`: chốt chặn trong trình duyệt hoạt động.
+- `Ownership violations: 0`: không lệnh ghi nào chạm tới dữ liệu không phải của lần chạy.
+
+## Đã kiểm thử
+
+- **Trình duyệt thật** (playwright-cli 0.1.25 + Chrome) trên một app thử nghiệm có API thật,
+  trong đó có sẵn 2 bản ghi "của người khác", một bản tên là "Production config (DO NOT DELETE)":
+  - Crawl trọn từ login tới logout, bắt đủ 6 endpoint, gồm cả `PUT` và `DELETE`.
+  - Log của server xác nhận chỉ có bản ghi do lần chạy tạo ra bị sửa/xóa. Hai bản ghi có sẵn không bị đụng tới.
+  - 11/11 kiểm tra chốt chặn đạt: request thăm dò không tới server; `DELETE` và `PUT` vào dữ liệu người khác bị chặn ở trình duyệt; khi cố tình tắt chốt chặn và xóa nhầm, vi phạm bị phát hiện và các thao tác ghi tiếp theo bị khóa.
+- 21/21 tình huống: logic chốt chặn bản JS (chạy trong trình duyệt) và bản Python (kiểm tra sau hành động) cho cùng kết quả.
+- 24 test đơn vị cho ledger, cùng mô phỏng Juice Shop 2 role (admin, rồi customer có reference).
+- Chưa chạy trong ScopeWeaver với Juice Shop thật. Ở lần đầu, cần xem `CS guard on` có báo
+  `VERIFIED` trong container ScopeWeaver không, và planner có gọi skill không.
+
+## Hai lưu ý thật khi chạy trong container
+
+- Nếu `playwright-cli open` báo lỗi "Running as root without --no-sandbox", tạo file
+  `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
+  trong thư mục làm việc của worker.
+- Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v2.6: chế độ ARTEX managed crawl
+
+Khi task được tạo từ form **API Crawling** (mô tả bắt đầu bằng `[ARTEX-MANAGED-CRAWL:<session>]`,
+worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ managed (SKILL.md §1.1):
+
+- Cấu hình (`TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT`, `RUN_ID`, `WRITE_POLICY`) lấy từ khối
+  cấu hình trong mô tả task; mật khẩu lấy bằng tool `list_task_credentials`, không nằm trong mô tả.
+- Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), giống chế độ thường.
+- `CS managed` hỏi proxy gắn nhãn "bạn là ai" (account, role, target, chính sách ghi) — câu trả lời của
+  proxy được tin hơn mô tả task.
+- ARTEX 7: proxy crawl có xác thực (`ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1`). `CS pw -- open` tự tạo file cấu hình
+  riêng (quyền 0600, trong `$HOME/pw-tmp/<hash session>`) chứa username `artex-crawl` và mật khẩu được cấp,
+  truyền bằng `--config`, giống skill `playwright-cli` của ARTEX 7; `CS pw -- close` xoá file đó. Task crawl ARTEX 7
+  không có khối cấu hình: skill lấy target, role, account, project từ danh tính proxy (`CS managed`).
+- Mọi lệnh trình duyệt đi qua `CS pw -- <lệnh>`, tức `playwright-cli -s="$ARTEX_CRAWL_SESSION"` kèm cấu
+  hình proxy, nên trình duyệt không bao giờ chạy ngoài proxy.
+- Một task có thể chạy qua nhiều intent (mỗi intent một session trình duyệt mới). Khi đã có
+  `state.json`, skill **không** `init` lại mà mở trình duyệt, `relogin`, `guard on` rồi chạy tiếp
+  (áp dụng cho cả chế độ thường, SKILL.md §2 "Resume").
+- Ở chế độ thường, mật khẩu cũng có thể để trong mục *Test accounts* của task; skill lấy bằng
+  `list_task_credentials` khi mô tả chỉ ghi username.
+- `WRITE_POLICY=read_only`: proxy chặn mọi lệnh ghi trừ đường dẫn đăng nhập; skill bấm mỗi form một lần
+  để ghi nhận endpoint (proxy trả 403, không gì tới server) rồi đánh dấu `skipped_write_policy`.
+  `lab_full`: crawl đầy đủ với `--destructive free` (chỉ cho lab reset được).
+
+Phía người vận hành: xem `crawler-poc/README.md` (chỉ có ở bản repo kèm Crawl Console).
+
+## Mới trong v2.5
+
+- Sau khi logout (thao tác cuối), ledger chạy thêm một vòng **chưa đăng nhập** (sign-up, trang login) để lấy các API chỉ khách mới thấy. Tắt bằng `ANON_SWEEP: no`.
+- Kiểm kê mọi `<form>` trên từng màn hình (method, action, tên tham số, kể cả input ẩn) và ghi tên tham số của mọi request.
+- Xuất `api_list.xlsx` trực tiếp.
+- Chấm độ phủ: `python3 <OUT>/cs.py --out <OUT> score --truth <file>`; file truth gồm các dòng `METHOD /path`.
+- Thao tác bị bỏ dở được giao lại một lần; `mark done` bị từ chối với nút submit/sửa/xoá chưa harvest; link "Edit" là điều hướng; "Add"/"Remove" cùng URL không còn bị gộp.
+
+## Mới trong v2.5 (sau lần chạy Juice Shop js-01)
+
+- Tự nhận ra nút thanh công cụ/menu của SPA (lặp lại cùng chỗ trên 3+ màn hình khác URL) → chỉ bấm 1 lần, không làm phình hàng đợi; màn hình mở từ menu được tính độ sâu 1.
+- Kiểm tra phiên đăng nhập bền hơn: nếu auth marker bị ẩn trong menu, ledger dùng các khoá đăng nhập trong cookie/localStorage ghi lại lúc `init` (tránh "SESSION LOST" giả và relogin liên tục).
+- Khôi phục màn hình trên SPA: nhấn Escape đóng menu/drawer, reload khi chỉ đổi `#/route`, chờ thêm một nhịp nếu trang chưa vẽ xong.
+- Hộp chọn file (file chooser) không còn làm kẹt trình duyệt: `init` tạo sẵn `tmp/swtest-upload.png` và `.pdf` để agent upload; nếu agent quên, ledger tự trả lời bằng file PNG.
+- Link "Go to change password page" là điều hướng; mã dạng chữ+số dài (mã giảm giá, số đơn) được gộp thành `{id}`.
