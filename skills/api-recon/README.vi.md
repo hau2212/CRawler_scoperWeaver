@@ -97,6 +97,10 @@ worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ man
 - Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), giống chế độ thường.
 - `CS managed` hỏi proxy gắn nhãn "bạn là ai" (account, role, target, chính sách ghi) — câu trả lời của
   proxy được tin hơn mô tả task.
+- ARTEX 7: proxy crawl có xác thực (`ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1`). `CS pw -- open` tự tạo file cấu hình
+  riêng (quyền 0600, trong `$HOME/pw-tmp/<hash session>`) chứa username `artex-crawl` và mật khẩu được cấp,
+  truyền bằng `--config`, giống skill `playwright-cli` của ARTEX 7; `CS pw -- close` xoá file đó. Task crawl ARTEX 7
+  không có khối cấu hình: skill lấy target, role, account, project từ danh tính proxy (`CS managed`).
 - Mọi lệnh trình duyệt đi qua `CS pw -- <lệnh>`, tức `playwright-cli -s="$ARTEX_CRAWL_SESSION"` kèm cấu
   hình proxy, nên trình duyệt không bao giờ chạy ngoài proxy.
 - Một task có thể chạy qua nhiều intent (mỗi intent một session trình duyệt mới). Khi đã có

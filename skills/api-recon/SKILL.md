@@ -73,40 +73,55 @@ variables do not survive between commands):
 
 The task is a **managed crawl** when its description starts with
 `[ARTEX-MANAGED-CRAWL:<session>]` or the environment has `ARTEX_CRAWL_PROXY`
-(check with `echo "$ARTEX_CRAWL_PROXY $ARTEX_CRAWL_SESSION $HOME"`). The operator
-started a tagging proxy for exactly one account and role, outside this container;
-every browser request must go through it. In this mode the rules below replace
-the matching parts of §1–§2:
+(check with `echo "$ARTEX_CRAWL_PROXY $ARTEX_CRAWL_SESSION $ARTEX_CRAWL_PROXY_AUTH_REQUIRED $HOME"`;
+never echo `ARTEX_CRAWL_PROXY_PASSWORD`). The operator started a tagging proxy for
+exactly one account and role, outside this container; every browser request must
+go through it. In this mode the rules below replace the matching parts of §1–§2:
 
-1. **Config.** Read `TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT` (username
-   only), `RUN_ID`, `WRITE_POLICY` (and `DESTRUCTIVE`, `ANON_SWEEP`, `REFERENCE` when
-   present) from the config block of the task
-   description. The password is **not** in the description: get it with the
-   `list_task_credentials` tool (the entry whose username is `ACCOUNT`). Never
-   print it, never write it to a file.
-2. **Paths.** As in §1: `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>`, written out literally.
-3. **Preflight.** `mkdir -p <OUT> && cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py`, then
-   `CS managed`. It asks the proxy who it is and prints
-   `MANAGED session=… account=… role=… target=… write_policy=… write_allow=…`
-   plus `FRESH` or `RESUME`. The proxy's answer wins over the description:
-   if account, role or target differ from the description, stop and report.
-   `ERROR …` (proxy unreachable or session missing): stop and report; never crawl without the proxy.
+1. **Who am I.** `python3 <SKILL_DIR>/scripts/crawlstate.py --out <HOME>/crawl managed`
+   asks the proxy and prints one line:
+   `MANAGED session=… proxy=… proxy_auth=required|none account=… role=… target=… project=… write_policy=… write_allow=…`.
+   `ERROR …` (proxy unreachable, session or credential missing): stop and report;
+   never crawl without the proxy.
+2. **Config.** If the description has a config block (`TARGET_URL`, `SCOPE`, `ROLE`,
+   `ROLE_RANK`, `ACCOUNT`, `RUN_ID`, `WRITE_POLICY`, optionally `DESTRUCTIVE`,
+   `ANON_SWEEP`, `REFERENCE`), read it; the proxy's line wins on account, role and
+   target: if they differ, stop and report. Without a config block (ARTEX 7 crawl
+   tasks carry only free operator text), take the values from the proxy's line:
+   `TARGET_URL` = `target` (keep a `/#/` start route if the description names one),
+   `SCOPE` = host:port of `target` (default port 80/443), `ROLE` = `role`,
+   `ACCOUNT` = `account`, `RUN_ID` = `project`, `ROLE_RANK` = `0` unless the
+   description says otherwise, `WRITE_POLICY` = `write_policy`, `ANON_SWEEP` = `no`.
+   The password is never in the description: get it with the `list_task_credentials`
+   tool (the entry whose username is `ACCOUNT`). Never print it, never write it to a file.
+3. **Paths and preflight.** `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>`, written out literally;
+   `mkdir -p <OUT> && cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py`, then `CS managed`
+   again: it ends with `FRESH` (do §2) or `RESUME` (do **Resume** in §2).
 4. **Browser.** Never pass `-s=` yourself and never call `playwright-cli` directly:
    use `PW` = `CS pw --` (for example `CS pw -- open <TARGET_URL>`,
-   `CS pw -- snapshot --filename=<OUT>/snaps/current.yaml`). It runs
-   `playwright-cli -s="$ARTEX_CRAWL_SESSION"` with the proxy settings; the ledger
-   uses the same settings for every browser command it runs itself.
-   `CS init` takes the session name from `ARTEX_CRAWL_SESSION`: leave out `--session`.
+   `CS pw -- snapshot --filename=<OUT>/snaps/current.yaml`). It applies ARTEX's browser
+   runtime configuration (the same as the playwright-cli skill): session
+   `$ARTEX_CRAWL_SESSION`, Chromium, `TMPDIR=$HOME/pw-tmp/<hash of the session>`, and
+   the proxy: through `PLAYWRIGHT_MCP_PROXY_SERVER`, or, when `proxy_auth=required`,
+   through a private 0600 config (`proxy-config.json` in that TMPDIR, username
+   `artex-crawl`) that `CS pw -- open` passes with `--config` and `CS pw -- close`
+   deletes. Never `cat` that file. The ledger uses the same settings for every
+   browser command it runs itself. `CS init` takes the session name from
+   `ARTEX_CRAWL_SESSION`: leave out `--session`. A `407 Proxy authentication required`
+   means the browser was opened without the config: `CS pw -- close`, `CS pw -- open <TARGET_URL>`;
+   if it persists, stop and report.
 5. **Write policy** (enforced by the proxy, not by you; you only adapt):
-   - `read_only`: the proxy forwards GET and only the POST paths in `write_allow`
-     (the login call) and answers every other write `403 Operation not allowed`;
-     nothing reaches the server. Use `--destructive skip`. Do not `produce` data
-     (none is created). For a non-login `submit`: fill and click it **once** so the
-     UI's write call is inventoried, `CS harvest --action <A>`, then
+   - `read_only` (also every ARTEX 7 project policy: GET/HEAD plus POST to the
+     operator's approved paths only): any other write is answered `403`
+     (`Operation not allowed`, `Request outside project policy` or
+     `Legacy operation not allowed`); nothing reaches the server. Use
+     `--destructive skip`. Do not `produce` data (none is created). For a non-login
+     `submit`: fill and click it **once** so the UI's write call is inventoried,
+     `CS harvest --action <A>`, then
      `CS fail <A> --reason skipped_write_policy --detail "proxy 403"`. Never retry
      it, never `need` data for it. `GET_LINK` edit/delete links are never clicked.
-     If the **login** call itself gets 403, stop and report: the operator must add
-     the login path to `write_allow` in the crawl console.
+     If the **login** call itself gets 403, stop and report: the operator must
+     approve the login path in the project policy.
    - `lab_full`: every method is forwarded (disposable lab). Use
      `--destructive free` unless the task says otherwise, and crawl normally.
 6. **Resume across intents.** Each intent gets a new browser session
@@ -114,7 +129,7 @@ the matching parts of §1–§2:
    `CS managed` says `RESUME`, follow **Resume** in §2 (with `PW` = `CS pw --`).
    The ledger follows the new session name by itself.
 7. **Finish** as in §9, with `CS pw -- close` instead of `PW close`. Report `OUT`
-   and the proxy identity line from step 3.
+   and the proxy identity line from step 1 (it holds no secret).
 
 ## 2. Setup (once per role run)
 

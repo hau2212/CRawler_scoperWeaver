@@ -2122,22 +2122,75 @@ def upload_files():
     return out
 
 
+PROXY_CONFIG_NAME = "proxy-config.json"
+PROXY_PASSWORD_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
 def pw_env():
-    """Environment for playwright-cli. In an ARTEX managed crawl the browser must go
-    through the tagging proxy (ARTEX_CRAWL_PROXY); set it here so a browser the ledger
-    (re)opens is never launched without it."""
+    """Environment for playwright-cli, the same as ARTEX's own playwright-cli skill
+    ("ARTEX Browser Runtime Configuration"):
+
+    * always PLAYWRIGHT_MCP_BROWSER=chromium (the CLI defaults to Google Chrome, which
+      the image does not ship; agent env is filtered, so no image ENV reaches us);
+    * managed crawl (ARTEX_CRAWL_PROXY): TMPDIR=$HOME/pw-tmp/<sha256(session)[:32]> so
+      every call of this worker talks to the same browser daemon, and the browser goes
+      through the tagging proxy: via PLAYWRIGHT_MCP_PROXY_SERVER, or, when the proxy
+      requires authentication (ARTEX 7: ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1), via a private
+      config file passed to `open` with --config (see pw_argv)."""
     env = dict(os.environ)
-    # playwright-cli defaults to the Google Chrome channel; the ARTEX image ships
-    # Playwright's Chromium only (and filters agent env, so no image ENV reaches us).
     env.setdefault("PLAYWRIGHT_MCP_BROWSER", "chromium")
     proxy = env.get("ARTEX_CRAWL_PROXY")
-    if proxy:
+    if not proxy:
+        return env
+    session = env.get("ARTEX_CRAWL_SESSION") or "default"
+    if env.get("HOME"):
+        base = os.path.join(env["HOME"], "pw-tmp")
+        tmp = os.path.join(base, hashlib.sha256(session.encode()).hexdigest()[:32])
+        for d in (base, tmp):
+            if os.path.islink(d):
+                die(f"unexpected symlink {d}: stop and report")
+        os.makedirs(tmp, mode=0o700, exist_ok=True)
+        os.chmod(tmp, 0o700)
+        env["TMPDIR"] = tmp
+    if env.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") == "1":
+        env.pop("PLAYWRIGHT_MCP_PROXY_SERVER", None)
+        env.pop("PLAYWRIGHT_MCP_PROXY_BYPASS", None)
+    else:
         env["PLAYWRIGHT_MCP_PROXY_SERVER"] = proxy
         env.setdefault("PLAYWRIGHT_MCP_PROXY_BYPASS", "<-loopback>")
-        if env.get("HOME"):
-            env.setdefault("TMPDIR", os.path.join(env["HOME"], "pw-tmp"))
-            os.makedirs(env["TMPDIR"], mode=0o700, exist_ok=True)
     return env
+
+
+def managed_browser_config(env):
+    """Write the private browser config ARTEX 7 requires when its tagging proxy needs
+    authentication; return its path, or None when no config is needed. The password
+    is never printed."""
+    if env.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") != "1":
+        return None
+    password = env.get("ARTEX_CRAWL_PROXY_PASSWORD") or ""
+    if not PROXY_PASSWORD_RE.fullmatch(password):
+        die("ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1 but the assigned proxy credential is missing or invalid: "
+            "stop and report (never open the browser without the proxy)")
+    tmp = env.get("TMPDIR") or die("no TMPDIR for the managed browser config (HOME unset?)")
+    path = os.path.join(tmp, PROXY_CONFIG_NAME)
+    config = {"browser": {"browserName": "chromium", "launchOptions": {
+        "headless": True, "proxy": {"server": env["ARTEX_CRAWL_PROXY"], "username": "artex-crawl",
+                                    "password": password, "bypass": "<-loopback>"}}}}
+    fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(config, f)
+    os.replace(path + ".tmp", path)
+    return path
+
+
+def pw_argv(argv, env):
+    """`open` gets the managed proxy config when the proxy requires authentication."""
+    argv = list(argv)
+    if argv and argv[0] == "open" and not any(a.startswith("--config") for a in argv):
+        cfg = managed_browser_config(env)
+        if cfg:
+            argv.append(f"--config={cfg}")
+    return argv
 
 
 MANAGED_IDENTITY_URL = "http://artex-session.invalid/identity"
@@ -2152,8 +2205,16 @@ def managed_identity(timeout=5):
     if not proxy:
         return None, "ARTEX_CRAWL_PROXY is not set (not a managed crawl)"
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({"http": proxy, "https": proxy}))
+    req = urllib.request.Request(MANAGED_IDENTITY_URL)
+    password = os.environ.get("ARTEX_CRAWL_PROXY_PASSWORD") or ""
+    if os.environ.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") == "1" and PROXY_PASSWORD_RE.fullmatch(password):
+        # ARTEX 7 answers identity before checking auth and strips this header; sending
+        # it keeps the preflight working behind any proxy that authenticates first.
+        import base64
+        req.add_header("Proxy-Authorization",
+                       "Basic " + base64.b64encode(f"artex-crawl:{password}".encode()).decode())
     try:
-        with opener.open(MANAGED_IDENTITY_URL, timeout=timeout) as r:
+        with opener.open(req, timeout=timeout) as r:
             body = r.read(16385)
         if len(body) > 16384:
             return None, "identity answer too large"
@@ -2176,9 +2237,11 @@ def cmd_managed(args):
         print("ERROR ARTEX_CRAWL_PROXY is set but ARTEX_CRAWL_SESSION is not: stop and report")
         sys.exit(2)
     allow = ",".join(ident.get("write_allow") or [])
-    print(f"MANAGED session={live} proxy={os.environ['ARTEX_CRAWL_PROXY']} "
+    auth = "required" if os.environ.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") == "1" else "none"
+    print(f"MANAGED session={live} proxy={os.environ['ARTEX_CRAWL_PROXY']} proxy_auth={auth} "
           f"account={ident.get('account_tag')} role={ident.get('role_tag')} "
-          f"target={ident.get('target_url')} write_policy={ident.get('write_policy', 'read_only')} "
+          f"target={ident.get('target_url')} project={ident.get('project_id')} "
+          f"write_policy={ident.get('write_policy', 'read_only')} "
           f"write_allow={allow or '-'}")
     state = os.path.join(os.path.abspath(args.out), "state.json")
     print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)" if os.path.exists(state)
@@ -2200,10 +2263,16 @@ def cmd_pw(args):
                 session = json.load(f)["meta"]["session"]
         except (OSError, ValueError, KeyError):
             die("no session: set ARTEX_CRAWL_SESSION or run init first")
+    env = pw_env()
     try:
-        p = subprocess.run(["playwright-cli", f"-s={session}", *argv], env=pw_env())
+        p = subprocess.run(["playwright-cli", f"-s={session}", *pw_argv(argv, env)], env=env)
     except FileNotFoundError:
         die("playwright-cli not found in PATH")
+    if argv[0] == "close" and env.get("TMPDIR") and env.get("ARTEX_CRAWL_PROXY"):
+        try:  # the private proxy config lives only as long as the browser
+            os.unlink(os.path.join(env["TMPDIR"], PROXY_CONFIG_NAME))
+        except OSError:
+            pass
     sys.exit(p.returncode)
 
 
@@ -2221,7 +2290,7 @@ FILE_CHOOSER_RE = re.compile(r"blocked by an open File chooser|\[File chooser\]"
 
 
 def pw(session, *argv, timeout=60):
-    cmd = ["playwright-cli", f"-s={session}", *argv]
+    cmd = ["playwright-cli", f"-s={session}", *pw_argv(argv, pw_env())]
     rc, out = _pw_raw(cmd, timeout)
     if argv and argv[0] != "upload" and FILE_CHOOSER_RE.search(out or ""):
         # a click opened a native file chooser: every later browser command is blocked until it is

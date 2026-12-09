@@ -60,7 +60,7 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | `observe --url U --snapshot F [--from A] [--check S]` | manual fallback when `harvest` cannot run | as `RESULT` |
 | `api --file F [--action A]` | manual fallback: record a saved `requests` output | `NEW …` lines |
 | `flow start|end [--name N] [--action A]` | rare: force a flow when the ledger did not detect one | `OK` |
-| `managed` | ARTEX managed crawl: first command of every intent (SKILL.md §1.1) | `MANAGED … write_policy=…` + `FRESH`/`RESUME`, `NOT_MANAGED`, or `ERROR` |
+| `managed` | ARTEX managed crawl: first command of every intent (SKILL.md §1.1) | `MANAGED … proxy_auth=… account=… role=… target=… project=… write_policy=…` + `FRESH`/`RESUME`, `NOT_MANAGED`, or `ERROR` |
 | `pw [--session SES] -- <args>` | every browser command (`PW`); in a managed crawl the session comes from `ARTEX_CRAWL_SESSION` | playwright-cli output |
 
 Screenshots for evidence: `PW screenshot --filename=<OUT>/shots/<A>.png`, then
@@ -175,4 +175,5 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | `NOT_OWNED` although the row is yours | the record has no visible marker and no id in its link/URL (e.g. basket rows). With a verified guard click it: the guard lets the write through only if the id is owned |
 | Managed crawl: `CS managed` prints `ERROR managed proxy did not answer` | the operator's tagging proxy is down or the console was stopped: stop and report (the operator creates a new batch) |
 | Managed crawl: login answers `403 Operation not allowed` | `write_policy=read_only` and the app's login path is not in `write_allow`: stop and report; the operator adds it in the crawl console |
+| Managed crawl: requests answered `407 Proxy authentication required` | ARTEX 7 proxy with authentication: the browser was opened without the private config. Always open with `CS pw -- open <url>` (it adds `--config`); `CS pw -- close` first if a browser is already open. `ERROR … credential is missing or invalid`: stop and report |
 | Managed crawl: a new intent finds an empty browser | expected: each intent has its own `ARTEX_CRAWL_SESSION`. `CS pw -- open <TARGET_URL>`, `CS relogin`, `CS guard on`, then `CS next`; never `init` again |
