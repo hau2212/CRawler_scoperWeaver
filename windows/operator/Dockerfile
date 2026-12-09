@@ -6,6 +6,8 @@
 FROM golang:1.26.11-bookworm@sha256:dc40a13b61304647ed7e5d581d246b86413dfc29d63c6d018310feb93cd98fc0 AS scope
 WORKDIR /src
 COPY go.mod go.sum ./
+# go.mod replaces go-mitmproxy with this local copy; module loading needs its go.mod.
+COPY third_party/go-mitmproxy ./third_party/go-mitmproxy
 COPY internal/crawlscope ./internal/crawlscope
 COPY cmd/crawlscope-check ./cmd/crawlscope-check
 RUN CGO_ENABLED=0 go build -trimpath -o /out/crawlscope-check ./cmd/crawlscope-check
