@@ -100,12 +100,15 @@ worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ man
 - Mọi lệnh trình duyệt đi qua `CS pw -- <lệnh>`, tức `playwright-cli -s="$ARTEX_CRAWL_SESSION"` kèm cấu
   hình proxy, nên trình duyệt không bao giờ chạy ngoài proxy.
 - Một task có thể chạy qua nhiều intent (mỗi intent một session trình duyệt mới). Khi đã có
-  `state.json`, skill **không** `init` lại mà mở trình duyệt, `relogin`, `guard on` rồi chạy tiếp.
+  `state.json`, skill **không** `init` lại mà mở trình duyệt, `relogin`, `guard on` rồi chạy tiếp
+  (áp dụng cho cả chế độ thường, SKILL.md §2 "Resume").
+- Ở chế độ thường, mật khẩu cũng có thể để trong mục *Test accounts* của task; skill lấy bằng
+  `list_task_credentials` khi mô tả chỉ ghi username.
 - `WRITE_POLICY=read_only`: proxy chặn mọi lệnh ghi trừ đường dẫn đăng nhập; skill bấm mỗi form một lần
   để ghi nhận endpoint (proxy trả 403, không gì tới server) rồi đánh dấu `skipped_write_policy`.
   `lab_full`: crawl đầy đủ với `--destructive free` (chỉ cho lab reset được).
 
-Phía người vận hành: xem `crawler-poc/README.md`.
+Phía người vận hành: xem `crawler-poc/README.md` (chỉ có ở bản repo kèm Crawl Console).
 
 ## Mới trong v2.5
 

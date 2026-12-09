@@ -45,7 +45,7 @@ Ask the ledger (`next`) what to do, do it, report back (`harvest`). Repeat.
 | `TARGET_URL` | `http://localhost:3000/#/` | start page |
 | `SCOPE` | `localhost:3000` | comma-separated hosts (`*.example.com` allowed) |
 | `ROLE` / `ROLE_RANK` | `admin` / `0` | role label; 0 = highest privilege |
-| `ACCOUNT` | `{email, password}` | credentials of this role |
+| `ACCOUNT` | `{email, password}` | credentials of this role. If the description gives only the username, get the password with the `list_task_credentials` tool (the task's test accounts); never print it or write it to a file |
 | `REFERENCE` | path to the highest role's `state.json` | only for lower roles |
 | `RUN_ID` | `jshop-01` | shared by all role runs of one campaign |
 | `LAB` | `yes` | disposable lab you may reset |
@@ -109,20 +109,25 @@ the matching parts of §1–§2:
      the login path to `write_allow` in the crawl console.
    - `lab_full`: every method is forwarded (disposable lab). Use
      `--destructive free` unless the task says otherwise, and crawl normally.
-6. **Resume across intents.** One task may run as several intents; each gets a new
-   browser session (`ARTEX_CRAWL_SESSION` changes) and an empty browser, but the
-   same `OUT`. When `CS managed` says `RESUME` (`state.json` exists):
-   **never run `init` again** (not even `--force`). Instead:
-   `CS pw -- open <TARGET_URL>` → `CS relogin` (on `NEED_LOGIN`, log in through the
-   UI, `CS pw -- state-save <OUT>/auth.json`, `CS session --event restored`) →
-   `CS guard on` → continue the loop (§3) with `CS next`. The ledger follows the new
-   session name by itself.
+6. **Resume across intents.** Each intent gets a new browser session
+   (`ARTEX_CRAWL_SESSION` changes) and an empty browser, but the same `OUT`. When
+   `CS managed` says `RESUME`, follow **Resume** in §2 (with `PW` = `CS pw --`).
+   The ledger follows the new session name by itself.
 7. **Finish** as in §9, with `CS pw -- close` instead of `PW close`. Report `OUT`
    and the proxy identity line from step 3.
 
 ## 2. Setup (once per role run)
 
 Managed crawl (§1.1): do steps 1–3 of §1.1 first; on `RESUME` skip this section.
+
+**Resume (any mode).** A task often runs as several intents, each a fresh agent
+with no memory of the last one. First check `ls <OUT>/state.json`. If it exists,
+this role run is already initialised: **never run `init` again** (not even
+`--force`) and skip the rest of this section. Instead:
+`PW open <TARGET_URL>` (if it answers that the session is already open, just continue) →
+`CS relogin` (on `NEED_LOGIN`: log in through the UI, `PW state-save <OUT>/auth.json`,
+`CS session --event restored`) → `CS guard on` → `CS status` → continue the loop (§3)
+with `CS next`.
 
 ```bash
 mkdir -p <OUT>
