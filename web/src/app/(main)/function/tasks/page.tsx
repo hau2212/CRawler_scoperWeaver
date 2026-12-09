@@ -3159,6 +3159,9 @@ function CreateTaskSheet({
     role: string;
     port: number;
     target: string;
+    // Login username of the test account on the target; defaults to the account tag
+    // but may differ (e.g. an email), since tags only allow [A-Za-z0-9_-].
+    username: string;
     password: string;
   };
   type CrawlResult = { account: string; taskId: string | null };
@@ -3308,7 +3311,7 @@ const validDynamicTarget = (value: string): boolean => {
             typeof target !== "string" || !validDynamicTarget(target)) {
           throw new Error("Invalid session or unsupported HTTP/HTTPS origin");
         }
-        return { session, project, account, role, port, target: target.replace(/\/$/, ""), password: "" };
+        return { session, project, account, role, port, target: target.replace(/\/$/, ""), username: account, password: "" };
       });
       if (new Set(rows.map((r) => r.session)).size !== rows.length ||
           new Set(rows.map((r) => r.port)).size !== rows.length ||
@@ -3332,8 +3335,8 @@ const validDynamicTarget = (value: string): boolean => {
       toast.error("Enter a crawling description (1–4000 characters).");
       return;
     }
-    if (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((r) => !r.password)) {
-      toast.error("Confirm scope and registered sessions, and enter all test passwords.");
+    if (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((r) => !r.password || !r.username.trim() || r.username.trim().length > 256)) {
+      toast.error("Confirm scope and registered sessions, and enter all login usernames and test passwords.");
       return;
     }
     crawlSubmitting.current = true;
@@ -3350,7 +3353,7 @@ const validDynamicTarget = (value: string): boolean => {
         seedFirstIntent: false,
         coverageEnabled: true,
         crawlSessionId: row.session,
-        credentials: [{ domain: new URL(crawlTarget).hostname, username: row.account, password: row.password, note: `Authorized project ${row.role} account` }],
+        credentials: [{ domain: new URL(crawlTarget).hostname, username: row.username.trim(), password: row.password, note: `Authorized project ${row.role} account` }],
       })));
       const results: CrawlResult[] = outcomes.map((outcome, i) => ({
         account: rows[i].account,
@@ -3505,6 +3508,11 @@ const validDynamicTarget = (value: string): boolean => {
                   <div key={row.session} className="grid gap-2 rounded-lg border p-3">
                     <div className="font-medium">Account {i + 1} · {row.account} ({row.role})</div>
                     <p className="text-muted-foreground break-all text-xs">Project: {row.project} · Proxy: {row.port} · Session: {row.session}</p>
+                    <Label htmlFor={`crawl-username-${row.session}`}>Login username</Label>
+                    <Input id={`crawl-username-${row.session}`} type="text" autoComplete="off" maxLength={256}
+                      value={row.username} disabled={creating || crawlResults.length > 0}
+                      onChange={(e) => setCrawlAccounts((prev) => prev.map((item) => item.session === row.session ? { ...item, username: e.target.value } : item))} />
+                    <p className="text-muted-foreground text-xs">The username or email the agent types on the login page. Defaults to the account tag; change it if the real login differs.</p>
                     <Label htmlFor={`crawl-password-${row.session}`}>Test password</Label>
                     <Input id={`crawl-password-${row.session}`} type="password" autoComplete="new-password"
                       value={row.password} disabled={creating || crawlResults.length > 0}

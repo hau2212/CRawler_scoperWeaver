@@ -906,7 +906,16 @@ function Invoke-Projects {
                 $id = Read-Value 'Project ID' 'PRJ-001' $Script:IdentRe 'Chỉ chữ, số, _ và -'
                 $target = Read-Value 'Target origin (không có path)' 'http://host.docker.internal:5000' '^https?://[^/\s?#]+/?$' 'Ví dụ http://host.docker.internal:5000 hoặc https://app.example.com'
                 Write-Host '  Lưu ý: app chạy trên máy Windows này phải dùng host.docker.internal thay cho localhost.' -ForegroundColor DarkGray
-                $posts = Read-Host 'Các đường dẫn POST được phép, cách nhau dấu phẩy (vd /rest/user/login; Enter = không)'
+                Write-Host ''
+                Write-Host '  ĐƯỜNG DẪN POST ĐƯỢC PHÉP: proxy chỉ cho GET/HEAD đi qua, mọi POST đều bị chặn,' -ForegroundColor Yellow
+                Write-Host '  trừ các đường dẫn bạn liệt kê ở đây. Ít nhất phải có đường dẫn ĐĂNG NHẬP,' -ForegroundColor Yellow
+                Write-Host '  nếu không agent không đăng nhập được. Juice Shop: /rest/user/login' -ForegroundColor Yellow
+                Write-Host '  Nhiều đường dẫn thì cách nhau dấu phẩy, vd: /rest/user/login,/api/search' -ForegroundColor DarkGray
+                $postDefault = if ($target.TrimEnd('/') -eq 'http://host.docker.internal:5000') { '/rest/user/login' } else { '' }
+                $postPrompt = if ($postDefault) { "Đường dẫn POST được phép [$postDefault]" } else { 'Đường dẫn POST được phép (Enter = không cho POST nào)' }
+                $posts = Read-Host $postPrompt
+                if (-not $posts.Trim()) { $posts = $postDefault }
+                if (-not $posts.Trim()) { Say '  Không có đường dẫn POST nào: agent sẽ KHÔNG đăng nhập được nếu form login dùng POST.' 'WARN' }
                 $a = @('project-add', '--id', $id, '--target', $target)
                 foreach ($p in ($posts -split ',')) { $p = $p.Trim(); if ($p) { $a += @('--post-path', $p) } }
                 if ((Invoke-Operator $a) -eq 0) { Say "Đã lưu project $id" 'OK' } else { Say 'Không lưu được project (xem lỗi phía trên).' 'FAIL' }
@@ -938,7 +947,7 @@ function Start-ProxyBatch {
     $n = [int](Read-Value 'Số tài khoản (1 hoặc 2)' '2' '^[12]$' 'Nhập 1 hoặc 2')
     $accts = @()
     for ($i = 1; $i -le $n; $i++) {
-        Write-Host "  Tài khoản $i (account tag = username đăng nhập khi tạo task):"
+        Write-Host "  Tài khoản $i (tag chỉ là nhãn; username/mật khẩu đăng nhập thật nhập trên web khi tạo task):"
         $tag = Read-Value '    Account tag' $(if ($i -eq 1) { 'admin01' } else { 'user01' }) $Script:IdentRe 'Chỉ chữ, số, _ và -'
         $role = Read-Value '    Role tag' $(if ($i -eq 1) { 'admin' } else { 'user' }) $Script:IdentRe 'Chỉ chữ, số, _ và -'
         $accts += "${tag}:${role}"
@@ -1013,7 +1022,8 @@ function Show-TaskGuide {
         '      and page read-only, record each API (method + path) with evidence."',
         '5. "Registered session manifest": chọn file trong workspace\manifests:',
         ('     ' + $(if ($latest) { $latest.FullName } else { '(chưa có - chạy mục 7 rồi mục 8)' })),
-        '6. Nhập "Test password" cho từng tài khoản (account tag = username đăng nhập).',
+        '6. Với từng tài khoản: "Login username" (mặc định = account tag, sửa thành email/username thật nếu khác)',
+        '   và "Test password". Juice Shop lab: admin01 -> admin@juice-sh.op.',
         '7. Chọn LLM config chain, tick xác nhận được phép crawl -> Create.',
         '8. Mỗi tài khoản = 1 task. Theo dõi tiến độ, traffic (Traffic) và kết quả trong task.',
         'Lưu ý: giữ proxy chạy (mục 10 kiểm tra UP) trong suốt thời gian task chạy.'
