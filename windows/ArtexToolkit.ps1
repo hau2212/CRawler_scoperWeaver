@@ -308,6 +308,9 @@ function Test-PortListening {
 
 function Test-Url {
     param([string]$Url, [int]$Timeout = 10)
+    # "localhost" resolves to ::1 first; Docker publishes on 127.0.0.1 only and, with WSL
+    # mirrored networking, [::1] hangs instead of refusing. PS 5.1 never falls back to IPv4.
+    $Url = $Url -replace '^(https?://)localhost([:/]|$)', '${1}127.0.0.1$2'
     try {
         $r = Invoke-WebRequest -Uri $Url -Method Head -UseBasicParsing -TimeoutSec $Timeout
         return $true
