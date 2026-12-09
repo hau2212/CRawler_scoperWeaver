@@ -8,9 +8,10 @@ from crawl_key_store import read_key, write_key
 from project_policy import validate_project_target
 from target_validation import valid_dynamic_target
 
-REGISTRY = Path(
-    "/home/duykhuong/Artex_Crawling/"
-    "ARTEX/data/crawl-sessions"
+REGISTRY = (
+    Path(__file__).resolve().parents[2]
+    / "data"
+    / "crawl-sessions"
 )
 
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")

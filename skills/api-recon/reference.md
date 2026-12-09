@@ -1,500 +1,179 @@
-# api-recon — reference manual
+# api-recon (UI API crawler v2.6) — reference
 
-Grep recipes, `config.json` templates, and troubleshooting. All greps run against the `js/` directory. For single-line bundles, run `js-beautify` or `sed 's/}/}\n/g'` first; a raw grep with a context window is usually enough.
+## A. Valid form data
 
-## Script notes
+The goal is to pass client-side validation so the real API call fires. Use
+plain, ordinary values. Put the run marker in every free-text field.
 
-Every file in `scripts/` is a **reference template** and must be adapted to the target site before running. Typical changes:
-
-| Script | Common adjustments |
+| Field looks like | Value |
 |---|---|
-| `harvest_static.py` | endpoint regex, webpack/Vite manifest parsing, micro-frontend publicPath, retries/concurrency |
-| `runtime_harvest.js` | neutralize field names and success values, stub matching rules and body structure, routes source, WS recording, `waitUntil`/`routeTimeout`/`proxy` |
-| `preload.js` | `loginPathRe`, L1 stubs, `neutralize.fields`, `apiPattern`, whether to enable L3, `recordDetail`, `observe.*`, `neutralizeVueRouter` |
-| `spider_mpa.py` | `--exclude` destructive links, cookie, depth/max, same-domain filtering |
-| `extract_route_map.py` | `routeMap` / `routeLink` regex, KEY naming pattern |
-| `build_perm_tree.py` | `userRouteAuth` parsing, `ROOTS`/`PREFIX_PARENT` hierarchy heuristics, stub outer field names |
-| `config.json` | single entry point for all the site-specific parameters above |
+| name, title, subject, comment, description, message | `SWTEST-<RUN_ID> <field>` |
+| email | `swtest+<RUN_ID>@example.com` (never the ACCOUNT email unless it is a login form) |
+| phone / mobile | `0901234567` (adapt to the country format shown) |
+| ZIP / postal code | `70000` |
+| address / street | `SWTEST-<RUN_ID> 1 Test Street` |
+| city / country / state | `Ho Chi Minh City` / `Vietnam` / first option |
+| date | today, or the first allowed date (respect min/max) |
+| number / quantity / amount | the minimum allowed, else `1` |
+| card number (test) | `4111111111111111`, expiry a future month/year, CVC `123` |
+| password (new) | only in a registration form you were told to use: `Swtest!<RUN_ID>9` |
+| URL | `https://example.com/swtest` |
+| file upload | a tiny file you create: `printf 'swtest' > <OUT>/tmp/swtest.txt` (PDF/image if the field requires it) |
+| rating / slider | a middle value |
+| select / radio | the first option that is not a placeholder |
+| terms / consent checkbox | checked |
 
-Put adjusted files in the task working directory (e.g. `recon/`) and note the concrete changes relative to the reference scripts in the report.
+A field with an error message after submit: read the message, correct that
+field once, then `retry`.
 
----
+## B. Ledger commands
 
-## A. Reverse-engineering the three gates
+All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 
-### A1. Render gate — "how does the app decide you are logged in?"
-
-```bash
-grep -rhoaE '.{0,40}(isLogin|isAuthenticated|loggedIn|hasLogin|requireAuth)\b.{0,80}' js | head
-grep -rhoaE 'function (getUser|getToken|getAuth)[0-9]?\([^)]*\)\{.{0,200}' js | head
-grep -rhoaE '(localStorage|sessionStorage)\.getItem\("[^"]+"\)' js | sort -u
-grep -rhoaE '(Cookies?|cookie)\.(get|load)\("[^"]+"\)' js | sort -u
-grep -rhoaE '\batob\(|JSON\.parse\(|jwt|decode' js | head
-```
-
-Find the chain `isLogin = f(getUser())` → `getUser = decode(storage.read(KEY))`, then pin down the **storage key**, **container** (Cookie vs localStorage), and **encoding**:
-
-| Encoding | How to forge it in config |
-|---|---|
-| Plaintext string / `"1"` / token | `"value": "anything-truthy"` |
-| `JSON.parse(x)` | `"value": "json:{\"id\":1,\"username\":\"admin\"}"` |
-| `JSON.parse(atob(x))` | `"value": "b64json:{\"id\":1,\"username\":\"admin\"}"` |
-| JWT | An unsigned/`alg:none` JWT, or one signed with the key found in the bundle |
-| Encrypted (SM2/AES/RSA) | Find the hardcoded key; forgeable when the render gate only needs a decodable blob; otherwise fall back to static |
-
-→ write into `cookies` / `localStorage`.
-
-### A2. Interceptor gate — "what triggers a redirect to /login?"
-
-```bash
-grep -rhoaE '.{0,60}(interceptors\.response|axios|request\.use).{0,120}' js | head
-grep -rhoaE '.{0,40}(response_code|errcode|errno|\bcode\b|\bret\b|\bstatus\b)\s*[=!]==?\s*[\-0-9]{1,4}.{0,60}' js | head -20
-grep -rhoaE '.{0,40}(not logged in|please log in again|login has expired|unauthorized|login expired|authorized|token.{0,10}invalid).{0,40}' js | head
-grep -rhoaE '.{0,30}(location\.href|router\.(push|replace)|navigate)\([^)]*login[^)]*\)' js | head
-```
-
-Pin down the **field name**, the **success value** (usually `0` or `200`), and the **failure value that triggers the redirect**. Verify with a junk session:
-
-```bash
-curl -sk -X POST -H 'Cookie: <fakekey>=junk' https://target/api/<protected> -d '{}' -H 'Content-Type: application/json'
-```
-
-→ write into `neutralize.fields` + `neutralize.success`.
-
-### A3. Content gate — "where do menus/permissions come from?"
-
-```bash
-grep -rhoaE '"/api[^"]*(permission|perm|role|menu|acl|resource|nav)[^"]*"' js | sort -u
-grep -rhoaE '.{0,30}(menus|permissions|menuList|routeList|authList|role_permissions)\b.{0,120}' js | head
-grep -rhoaE 'userRouteAuth|getResultTree|routeMap|routeLink|hasPermission|checkAuth' js | head
-grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head
-```
-
-**Two layers of data** (typical enterprise backends):
-
-| API | Typical payload | Consumer |
+| Command | When | Output |
 |---|---|---|
-| `.../role_permissions` | `{ permissions: string[], role_type }` | Route guards, button-level ACL |
-| `.../permissions/all` | `tree[{ code, position, children }]` | Sidebar menu rendering |
-| `userRouteAuth` in the bundle | `{ CODE: { url, name? } }` | code → frontend path |
-| `routeMap` in the bundle | `{ KEY: { name, link } }` | Alias resolution (webpack `o.DASHBOARD`) |
+| `init …` | once per role run (§2 of SKILL.md) | `OK init …` |
+| `harvest [--action A]` | after every action; without `--action` once at setup | `RESULT`, `INFO`, `APIS`, call lines, `SESSION`, `SNAPSHOT` |
+| `next [--at S]` | start of every step | JSON (`cmd` = `ACT` or `DONE`) |
+| `restore --to S --action A` | when `at_ok` is false | `MATCH` / `MATCH_BY_ELEMENT` / `MISMATCH` / `SESSION_LOST` |
+| `locate --action A --snapshot F` | before executing | `REF eN [DISABLED]` / `NOTFOUND … closest=[…]` |
+| `inputs --snapshot F` | before filling a form | `ref<TAB>role<TAB>name[<TAB>[flags]]` per field |
+| `need A --needs r1,r2 [--evidence T]` | data missing | `SUBGOAL …` / `WAIT_…` / `READY` |
+| `produce --resource R --by A` | data was created | `OK R=n [WOKE …]` |
+| `consume --resource R` | data was used up | `OK R=n` |
+| `retry A --reason R [--detail T]` | transient failure, try again now | `RETRY …` / `FAILED …` (after max retries, logged) |
+| `defer A --evidence T` | unusable, cause unknown | parked for the final pass |
+| `mark A --status hidden_by_role|done` | role restriction / manual completion | `OK` |
+| `fail A --reason R [--detail T] [--screenshot P] [--evidence T]` | give up on A now | logged |
+| `terminal A [--detail T]` | A would end the session | moved to the terminal queue |
+| `guard on|off|status` | `on` once at setup (and after re-opening the browser) | `GUARD VERIFIED` / `GUARD UNVERIFIED …` |
+| `owncheck --action A [--pick]` | before every edit/delete action | `OWNED REF eN via marker|id …` / `NOT_OWNED …` / `NOTFOUND` |
+| `owned [--last N]` | see what the run created | one line per record |
+| `modify A` | A edits an existing record but was not classified so | moved to the late phase |
+| `session --event lost|restored|relogin_failed [--action A]` | session events | instructions |
+| `relogin` | after a lost session | `RESTORED` / `NEED_LOGIN` |
+| `authcheck --snapshot F --url U` | doubt about the session | `AUTHED` / `NOT_AUTHED` |
+| `static --file F` | import a static endpoint list (`METHOD /path` per line, e.g. from an OpenAPI document) | `OK static endpoints added=n` |
+| `status` | every ~25 actions | one line of counters |
+| `report` | at the end | files written (incl. `api_list.xlsx`) |
+| `score --truth F` | after report, if a ground-truth list exists | coverage table, `score.md` |
+| `observe --url U --snapshot F [--from A] [--check S]` | manual fallback when `harvest` cannot run | as `RESULT` |
+| `api --file F [--action A]` | manual fallback: record a saved `requests` output | `NEW …` lines |
+| `flow start|end [--name N] [--action A]` | rare: force a flow when the ledger did not detect one | `OK` |
+| `managed` | ARTEX managed crawl: first command of every intent (SKILL.md §1.1) | `MANAGED … proxy_auth=… account=… role=… target=… project=… write_policy=…` + `FRESH`/`RESUME`, `NOT_MANAGED`, or `ERROR` |
+| `pw [--session SES] -- <args>` | every browser command (`PW`); in a managed crawl the session comes from `ARTEX_CRAWL_SESSION` | playwright-cli output |
 
-Read the consumer code to confirm how `getResultTree(tree, permissions)` filters and which field `v-if` / `hasAuth(code)` checks.
+Screenshots for evidence: `PW screenshot --filename=<OUT>/shots/<A>.png`, then
+pass `--screenshot shots/<A>.png` to `fail`.
 
-**Manual forge** (small sites): build a permissive payload → `stubs`.
+## C. Failure reasons (`failed_flows.jsonl`)
 
-**Full permission-tree restoration** (large sites where the sidebar/submodules stay blank): see **section I**.
+| reason | category | Use when |
+|---|---|---|
+| `validation_failed` | failed | form rejected after a corrected retry |
+| `restore_failed` | failed | the browser cannot be brought back to the screen (and the action is not a plain link with `direct`) |
+| `no_verdict` | failed | (ledger) the action was handed out but never closed; closed automatically by the next `next` |
+| `no_request` | failed | the control was clicked but sent nothing, after retries |
+| `anon_login_skipped` | skipped | (ledger) a login submit during the logged-out sweep: the run never logs in again |
+| `element_not_found` | failed | ordinary control vanished (after retries) |
+| `session_lost` | failed | relogin failed |
+| `server_error` | failed | 5xx made the flow impossible |
+| `timeout` | failed | page or request never finished |
+| `unmet_precondition` | failed | (ledger) still missing data after the final pass |
+| `inactive_unknown` | failed | (ledger) control never became usable, cause unknown |
+| `dependency_cycle` | failed | A needs B and B needs A |
+| `unexpected_navigation` | failed | flow jumped somewhere it cannot continue from |
+| `blocked_captcha`, `blocked_mfa` | blocked | human verification required |
+| `skipped_session_terminating` | skipped | (ledger) deferred to the terminal phase |
+| `terminal_not_allowed` | skipped | (ledger) password change disabled / account deletion |
+| `skipped_destructive` | skipped | edit/delete control while `--destructive skip` (or after a violation) |
+| `skipped_not_owned` | skipped | target not created by this run (also written automatically for every write the guard blocked) |
+| `skipped_bulk` | skipped | (ledger) bulk delete/update control, never executed |
+| `skipped_write_policy` | skipped | managed crawl with `write_policy=read_only`: the write was clicked once, the tagging proxy answered 403, nothing reached the server |
+| `ownership_violation` | violation | (ledger) a write reached data this run did not create; all further edits/deletes disabled |
+| `out_of_scope` | skipped | (ledger) navigation left the scope and was undone |
+| `budget_exhausted`, `max_depth` | skipped | (ledger) limits reached |
+| `hidden_by_role` | finding | not an error: input for authorization tests |
 
----
+"skipped" is policy working as intended; "finding" is useful output; "violation" must be zero.
 
-## B. config.json template
+## D. Output files (in `<OUT>`)
+
+| File | Content |
+|---|---|
+| `state.json` | the ledger (screens, actions, queues, resources, endpoints) |
+| `api_capture.jsonl` | every in-scope request seen, with the action and screen that caused it |
+| `api_list.txt` / `api_list.xlsx` | one line per endpoint: `METHOD /path/{id}?params  statuses  source  count  params=…` (the xlsx adds hidden form inputs, first screen and a sample URL). Source `runtime` = captured; `blocked-not-executed` = only seen as a write the guard stopped; `ui-link-not-captured` = an in-scope link seen on a screen whose GET was never captured, e.g. logout or a screen that could not be restored; `form-not-submitted` = a `<form>` seen on a screen, never submitted, listed with its parameter names) |
+| `score.md` | only after `CS score --truth <file>`: captured / seen / missing per ground-truth endpoint |
+| `req/*.txt` | full request/response of each endpoint's first occurrence |
+| `owned_resources.json` | records created by this run: noun, id, creating endpoint, action, deleted flag |
+| `bodies/` | request/response bodies of write calls (used to find created ids) |
+| `tmp/guard.js` | the guard currently installed in the browser |
+| `failed_flows.jsonl` | every failed / blocked / skipped / finding row (schema below) |
+| `failed_summary.md` | the same, grouped by category and reason |
+| `summary.md` | run overview: phases, endpoints by method, status counts, flows |
+| `events.jsonl` | flow start/end, subgoals, produce/consume, session events, phases |
+| `hidden_by_role.json` | lower roles only: views, controls and APIs the reference role had |
+| `snaps/` | snapshots (`current.yaml` = latest) |
+
+`failed_flows.jsonl` row:
 
 ```json
-{
-  "baseUrl": "https://target/",
-  "runtimeMode": "both",
-  "chromium": "/usr/bin/chromium",
-
-  "cookies": [
-    { "name": "auth", "value": "b64json:{\"id\":1,\"username\":\"admin\",\"role\":\"admin\",\"func\":{},\"permissions\":[\"*\"]}" }
-  ],
-  "localStorage": { "token": "faketoken", "isLogin": "1" },
-
-  "neutralize": {
-    "fields": ["response_code", "code", "errno", "ret", "status"],
-    "success": 0,
-    "flags": { "success": true, "message": "ok" }
-  },
-  "forward": true,
-  "loginUrlPattern": "/login",
-  "apiPattern": "/api/|/rest/|/graphql",
-
-  "mockTier": "L1+L2",
-  "recordDetail": true,
-  "observe": {
-    "storageReads": false,
-    "cookieReads": false,
-    "xhrHeaders": true
-  },
-  "neutralizeVueRouter": true,
-  "stubs": [
-    {
-      "match": "permissions/all|/menu|role_permissions",
-      "body": {
-        "response_code": 0, "code": 0,
-        "data": {
-          "permissions": ["*"],
-          "menus": [
-            { "name": "dashboard", "path": "/dashboard", "show": true, "children": [] },
-            { "name": "alert", "path": "/alert", "show": true, "children": [] }
-          ]
-        }
-      }
-    }
-  ],
-
-  "explore": {
-    "clickTabs": true,
-    "clickTables": true,
-    "pushStateFallback": true,
-    "maxMenuItems": 50
-  },
-
-  "routes": ["/dashboard", "/alert", "/asset", "/device", "/report", "/config", "/system"],
-  "waitMs": 1500, "perRouteMs": 900, "headless": true,
-  "waitUntil": "domcontentloaded",
-  "routeTimeout": 12000,
-  "proxy": "",
-
-  "captureResponses": true, "recordWs": true, "respMax": 600
-}
+{"ts":"…","run_id":"jshop-01","role":"customer","action":"A112","state":"S12",
+ "url":"http://…/#/payment/shop","flow":"checkout","depth":6,"label":"button:Continue",
+ "click_path":["button:Your Basket #","button:Checkout","button:Continue"],
+ "reason":"unmet_precondition","category":"failed","detail":"…",
+ "needs":["payment_card"],"retries":2,"evidence":"…","screenshot":"shots/A112.png"}
 ```
 
-Field notes:
-- `runtimeMode`: `depth` (Puppeteer), `coverage` (browser MCP), `both`
-- `cookies[].value` prefixes: `b64json:` → base64(JSON); `json:` → raw JSON; no prefix → literal
-- `forward: true` forwards real requests and rewrites the code fields; `false` means fully offline stubs
-- `mockTier`: which tiers the preload enables in coverage mode, e.g. `L1+L2`, `L1+L2+L3`
-- `routes` comes from `routes.txt`; after forging menus the harness appends `<a href>` automatically
-- `captureResponses` / `recordWs` only take effect in depth mode
-- `waitUntil`: use `domcontentloaded` for large SPAs to avoid hanging on `networkidle2`
-- `routeTimeout`: per-route `page.goto` timeout (milliseconds)
-- `proxy`: Puppeteer `--proxy-server`; you can also set `HTTP_PROXY` / `HTTPS_PROXY`
-
-### B1. Dual stub template (role_permissions + permissions/all)
-
-```json
-"stubs": [
-  {
-    "match": "role_permissions",
-    "body": {
-      "response_code": 0,
-      "data": {
-        "permissions": ["MONITOR", "MONITOR_ALERT", "THREAT", "ASSETS_RISK"],
-        "role_type": "SUPER_ADMIN"
-      }
-    }
-  },
-  {
-    "match": "permissions/all",
-    "body": {
-      "response_code": 0,
-      "data": [
-        {
-          "code": "MONITOR",
-          "position": 1,
-          "children": [
-            { "code": "MONITOR_ALERT", "position": 1, "children": [] }
-          ]
-        }
-      ]
-    }
-  }
-]
-```
-
-The outer field names (`response_code` / `code` / `data`) must match the A2 interceptor gate; `permissions` must cover every leaf code in the tree.
-
----
-
-## C. coverage mode: preload configuration
-
-Edit the `CONFIG` object at the top of `scripts/preload.js`, or replace it before CDP injection:
-
-```javascript
-const CONFIG = {
-  loginPathRe: /\/(login|signin)(\/|$|\?)/i,
-  mockTier: 'L1+L2',
-  forward: true,
-  recordDetail: true,
-  extractUrlsFromResponse: true,
-  neutralizeVueRouter: true,
-  observe: { storageReads: false, cookieReads: false, xhrHeaders: true },
-  neutralize: { fields: ['response_code', 'code'], success: 0 },
-  stubs: [ /* same as the config.json stubs */ ],
-  apiPattern: /\/(api|apis|v\d+|dev|internal|graphql)\//i,
-};
-```
-
-Verify: `window.__API_RECON_PRELOAD__ === true` and the pathname is stable.
-
-Export the recorded results:
-
-```javascript
-JSON.stringify({
-  apis: [...window.__API_RECON_LOG__],
-  detail: window.__API_RECON_DETAIL__,
-  routes: [...(window.__API_RECON_ROUTES__ || [])],
-  observe: window.__API_RECON_OBSERVE__,
-}, null, 2)
-```
-
----
-
-## D. preload / runtime hook capabilities
-
-Browser hook capabilities built into preload (coverage) and runtime_harvest (depth), and their coverage:
-
-| Hook capability | Value for API discovery | Coverage |
-|---|---|---|
-| Hook fetch / XHR.open | Record request URL/method | ✅ `recordDetail` + `__API_RECON_LOG__` |
-| Hook XHR.setRequestHeader | Discover headers such as Authorization | ✅ `observe.xhrHeaders` |
-| Hook localStorage/cookie reads | Confirm session key names | ⚠️ optional `observe.storageReads/cookieReads` |
-| Vue route capture | Fill in frontendRoutes | ✅ `__API_RECON_ROUTES__` (already-loaded routes) |
-| Vue route-guard neutralization / login-redirect blocking | Pry modules open to trigger APIs | ✅ `neutralizeVueRouter` + native redirect neutralization |
-| React route capture | Fill in routes | ⚠️ static + clicks; no dedicated hook |
-| Navigation blocking (login path) | Stay on page for analysis | ⚠️ blocks only the login path so business navigation is unaffected |
-| Hook crypto libraries (CryptoJS/SM etc.) | Encrypted parameters → plaintext API body | ❌ requires manually hooking the crypto function's inputs; write conclusions to config |
-| Anti-debugging bypass | Otherwise runtime records no APIs | ❌ must be handled manually; static still works |
-
----
-
-## E. Endpoint extraction regexes (when static yields too little)
-
-Loosen `extract_endpoints` in `harvest_static.py`, or do it by hand:
-
-```bash
-grep -rhoaE '"/[a-z][A-Za-z0-9_/\-]{3,}"' js | sort -u
-grep -rhoaE '/api/[a-zA-Z0-9_./-]+' js | sort -u
-```
-
----
-
-## F. Troubleshooting
-
-| Symptom | Cause → fix |
-|---|---|
-| Few static APIs | Endpoint dialect mismatch → loosen the regex (section D) |
-| Chunk count ≪ manifest | CSS-only or undeployed chunks; 404s already retried |
-| runtime still shows the login page | Render gate is wrong → recheck A1: key name, container, encoding, domain |
-| Inside the shell but modules blank | Content gate → forge menus (A3); the `routes` paths may be wrong |
-| Only bootstrap/locale per route | Incomplete permission codes → section I permission-tree restoration; check the `role_permissions` + `permissions/all` dual stub |
-| Sidebar has items but subpages blank | The tree misses intermediate nodes, or codes disagree with `userRouteAuth` |
-| Every API redirects to login | Interceptor gate → confirm `neutralize`; nested fields need extended walk logic |
-| Zero WS frames | Subscribes only after user interaction; lengthen `perRouteMs` |
-| Empty response bodies | Real responses exist only with `forward: true` |
-| Chromium missing | Install chromium or set `config.chromium` / `CHROMIUM` |
-| Many mocks but still bounces to login | Hooks too late or missing the `location.href` setter → document-start + preload |
-| Lists all empty | L3 empty arrays are normal; keep clicking tabs/settings/details |
-| Mistaking Redux actions for routes | Filter internal paths containing get/set/change/clear/toggle/upload |
-| Vue still redirects to login | preload is not document-start → change the injection timing; or clear guards manually when `neutralizeVueRouter: false` |
-| URLs in responses but not in the log | Enable `extractUrlsFromResponse`; or extract manually from `__API_RECON_DETAIL__` |
-| Unknown Authorization header name | Enable `observe.xhrHeaders` or inspect request headers in DevTools |
-| runtime extremely slow / times out | Switch to `waitUntil: domcontentloaded`; lower `routeTimeout`; do not use `networkidle2` |
-| Proxy connection failed | Check `proxy` / env vars; Puppeteer and curl must use the same proxy port |
-
----
-
-## G. Hardened targets
-
-When the server validates sessions step by step (signed cookies that cannot be forged, server-rendered menus that cannot be stubbed), runtime gets stuck at the shell. Expected behavior:
-
-- **Static is enough for endpoint enumeration** — module paths are in the code
-- If authorization allows, run the same harness with a **real session**: `forward: true`, no neutralize needed, capturing real methods/params/responses
-
----
-
-## H. Single-task checklist
-
-1. Confirm the authorized scope
-2. **Read** `scripts/harvest_static.py` → adjust for the target → run → review `api_static.txt`, `routes.txt`
-3. **Phase 1b**: path anchor window expansion + binding layer → `param_candidates.json` (section J)
-4. Reverse-engineer A1/A2/A3 → write a site-specific `config.json`
-5. **Read and adjust** `runtime_harvest.js` / `preload.js` before executing
-6. `runtimeMode=depth`: `npm install` → run the adjusted harvest script
-7. `runtimeMode=coverage/both`: inject the adjusted preload at document-start → browser MCP dynamic enumeration + **parameter trigger matrix**
-8. Modules do not render → **section I permission-tree restoration** → patch stubs → rerun
-9. Multi-sample parameter diff + error-driven inference → `params_merged.json`
-10. Merge → `site_map.json` + `api_merged.txt`, honestly noting coverage, gaps, and script changes
-
----
-
-## I. Permission-tree restoration (Phase 4 deep dive)
-
-Use when forging a simple `menus: [{ path, show: true }]` does not work and submodules still do not mount.
-
-### I1. Locate the auth module
-
-```bash
-grep -l 'userRouteAuth' js/*.js
-grep -l 'routeMap\|routeLink' js/*.js
-grep -rhoaE 'getResultTree|role_permissions|permissions/all' js | head
-```
-
-Record: **permission API paths**, **response field names**, **consuming chunk file names**.
-
-### I2. Extract the routeMap
-
-```bash
-python3 scripts/extract_route_map.py recon/js recon/
-# produces recon/route_map.json
-```
-
-If `[!] no routeMap pattern found`: loosen the regex in `extract_route_map.py`, or grep by hand:
-
-```bash
-grep -rhoaE '([A-Z_][A-Z0-9_]*):\{name:"[^"]*",link:"/[^"]+"\}' js | head -20
-```
-
-### I3. Build the permission tree + stubs
-
-```bash
-python3 scripts/build_perm_tree.py recon/js recon/ --config recon/config.json
-```
-
-Script logic:
-1. Parse `userRouteAuth={MONITOR:{url:...},...}` (including webpack aliases like `He=o.DASHBOARD`)
-2. Use `route_map.json` to resolve aliases → real paths
-3. Infer parents from code prefixes (`MONITOR_ALERT` → `MONITOR`)
-4. Output `permissions_tree.json`, `permissions_all_stub.json`, `role_permissions_stub.json`
-5. With `--config`, automatically write `config.json` `stubs` and extend `routes`
-
-**Adjust for the target** (at the top of the script):
-- `DEFAULT_ROOTS`: list of top-level module codes
-- `DEFAULT_PREFIX_PARENT`: `PREFIX_` → parent mapping
-- `DEFAULT_EXTRA_PARENT`: orphan nodes without a prefix relationship
-
-### I4. Validate stub consistency
-
-```bash
-# the number of permissions should be ≈ the number of userRouteAuth entries
-wc -l recon/perm_codes_all.txt
-# routes should cover every link in route_map
-python3 -c "import json; m=json.load(open('recon/route_map.json')); r=set(json.load(open('recon/config.json'))['routes']); print('missing', [v['link'] for v in m.values() if v['link'] not in r])"
-```
-
-### I5. Rerun runtime and compare
-
-```bash
-node recon/runtime_harvest.js recon/config.json
-# compare runtime_api.json entry counts before/after forging; check whether module APIs such as /attack and /asset appear
-```
-
-| Before forging | After forging (success) |
-|---|---|
-| The same 3–5 bootstrap calls per route | Different routes trigger different module APIs |
-| Only `/api/locale/language` | `/api/web/...` module endpoints appear |
-| Single-digit routes in `routes.txt` | `routes` 80–110+ from route_map |
-
-### I6. If it still fails
-
-- **coverage mode**: click the sidebar + tabs; permission gating may only be requested after interaction
-- **stub fields**: compare the real API (curl + real session) with the stub's nesting
-- **extra guards**: grep button-level checks such as `hasPermission|checkRole|func.` and extend `role_permissions.permissions`
-- **static fallback**: module API paths are still in `api_static.txt`, runtime only adds METHOD/body; parameters stay in `param_candidates.json` + recorded samples
-
----
-
-## J. Parameter reverse engineering (Phase 1b / 5b / 5c)
-
-**A methodology, not a universal script.** Regexes for paths; anchor window expansion + UI binding chains + multi-sample diff + error-driven inference for parameters.
-
-### J1. Anchor window expansion — find the payload-assembly object from a path
-
-```bash
-# anchor on a path known from Phase 1
-grep -n '"/api/user/list"' js/*.js
-grep -rhoaE '.{0,120}("/api[^"]+").{0,200}' js | head
-grep -rhoaE '(params|data|body|payload)\s*:\s*\{' js | head
-grep -rhoaE '(get|post|put|delete|patch)\([^,]+,\s*\{' js | head
-```
-
-### J2. Wrapper layers and transport shapes
-
-```bash
-# axios / unified request
-grep -rhoaE '(axios|request)\.(get|post|put|delete|patch)\(' js | head
-grep -rhoaE 'interceptors\.(request|response)' js | head
-
-# GraphQL
-grep -rhoaE '(query|mutation)\s+\w+|gql`|graphql\(' js | head
-grep -rhoaE '\$[a-zA-Z_]+\s*:\s*(Int|String|Boolean|\[)' js | head
-
-# FormData / multipart
-grep -rhoaE 'FormData|\.append\(' js | head
-
-# path parameters
-grep -rhoaE 'path:\s*"/[^"]*:[^"]+"' js | head
-grep -rhoaE 'useParams|route\.params|\$route\.params' js | head
-```
-
-### J3. Validation gate — required / format / enum
-
-```bash
-grep -rhoaE '(required|message|pattern|enum|validator)\s*:' js | head
-grep -rhoaE 'yup\.|zod\.|async-validator|Form\.Item|a-form-item|el-form-item' js | head
-grep -rhoaE 'rules\s*:\s*\[|name:\s*["\'][a-zA-Z_]+["\']' js | head
-grep -rhoaE 'label.*value|options\s*:\s*\[' js | head
-```
-
-### J4. Binding layer — form → API
-
-```bash
-grep -rhoaE 'onFinish|handleSubmit|getFieldsValue|validateFields' js | head
-grep -rhoaE '(pick|omit|transform|dayjs|moment)\(' js | head
-```
-
-Filling the gaps at runtime: DevTools → Network → request → **Initiator** (call stack), walk up from `fetch`/`send` to the payload-assembly function.
-
-### J5. Encrypted parameters
-
-```bash
-grep -rhoaE 'encrypt|decrypt|sign|CryptoJS|sm2|sm3|sm4|RSA|AES' js | head
-```
-
-**Do not guess fields from ciphertext** — hook the crypto function's **inputs** and record the plaintext payload before encryption; write conclusions to `config.json` / `param_candidates.json`.
-
-### J6. Parameter trigger matrix (mandatory in Phase 3)
-
-Record once per operation per module and diff the request body/query:
-
-| Operation | Watch for |
-|---|---|
-| List first screen | Pagination defaults |
-| Search | keyword, filters |
-| Advanced filter | optional fields |
-| Create/edit | the full entity |
-| Bulk/export | `ids[]`, `exportType` |
-| Sort/paginate | `sortField`, `order` |
-
-Produces `param_samples.json`: `[{ "path", "method", "action": "search", "body", "query", "headers" }]`
-
-### J7. Confidence rules
-
-| Confidence | Condition |
-|---|---|
-| **High** | static callsite + ≥2 consistent runtime samples |
-| **Medium** | static only, or just 1 runtime sample |
-| **Low** | inferred from responses/errors, without a second verification |
-| **Awaiting trigger** | field known statically, but the UI/permission path was never exercised |
-
-### J8. Quick recipes per scenario
-
-| Scenario | Sequence |
-|---|---|
-| REST list page | J1 payload object → J6 four diffs → J3 rules |
-| Create/edit form | J3 Form name → J4 submit chain → submit at runtime + deliberately leave fields empty to see the 400 |
-| GraphQL | J2 variables declarations → record variables for each operation at runtime |
-| Encrypted body | J5 hook the inputs → the pre-encryption fields are the real params |
-
-### J9. Mapping to api-recon phases
-
-| api-recon | parameter recon |
-|---|---|
-| Phase 1 static | J1 anchor window expansion |
-| Phase 2 A2 interceptor | globally injected fields (tenantId, sign) |
-| Phase 3 runtime | J6 trigger matrix + `param_samples.json` |
-| Phase 4 permission tree | different modules have different forms → full fields trigger only with sufficient permissions |
-| Phase 5 merge | `params_merged.json` + confidence; never settle required/optional from a single sample |
-
-### J10. Troubleshooting
+## E. How the ledger crawls (for reasoning, not for manual work)
+
+- **Screen identity**: URL template (ids → `{id}`, query values dropped, hash routes kept) + the set of control tokens (role + normalised name; links by target template; digits normalised so `Your Basket 3` = `Your Basket 0`).
+- **Order**: controls sorted top→bottom then left→right (12 px row tolerance) when `snapshot --boxes` is available, else document order.
+- **BFS / DFS**: new screens' controls go to the BFS queue. A control named like a flow step (checkout, continue, next inside a form, place order, register…) starts a flow: the next screens' controls go on the DFS stack until the flow is exhausted. Retries and subgoals also use the stack so they run immediately.
+- **De-duplication**: header/nav/footer controls and links are registered once for the whole run; repeated tiles on one screen keep one representative; two tiles of the same kind leading to the same screen type skip the rest; a menu/modal opened in place inherits the controls under it instead of re-registering them; controls that appear later on a known screen are added (`state_refreshed`).
+- **Stale screens**: after 6 actions in a row on a screen produce nothing new, the rest of that screen's controls move to the low-priority list.
+- **Ownership**: a create = 2xx POST (or PUT/PATCH whose body has the run marker) whose response contains `id`/`_id`/`uuid` (foreign keys such as `ProductId` are ignored; authentication endpoints are ignored). Owned pair = (last non-id path segment of the create URL, id), e.g. `basketitems`/`12`. A watched write is allowed only when the URL contains that noun and every id after it, plus every `id` in the JSON body, is owned: `DELETE /api/Users/3` is blocked even if `items#3` is owned; a bulk body with one foreign id is blocked.
+- **Edit forms**: a submit-like button on a screen whose text fields are mostly pre-filled, or whose URL carries an id with pre-filled fields, is classified `modify`.
+- **Phases**: crawl → final pass (re-try parked actions, up to 2 passes while progress is made) → late (destructive) → one extra crawl round if the late phase revealed screens → terminal (password change only if allowed, account deletion never, exactly one logout, last) → anon (controls that appear only when logged out: sign-up, login page; login submits skipped; budget `--anon-actions`) → done.
+- **Page chrome learned from repetition**: a control (role + name) seen at the same place on screens of 3+ different URL templates is treated as toolbar/menu: it is executed once, its other copies are `dup`, and screens it opens count as top-level (depth 1). Wizard buttons (Continue/Next/Checkout) and controls inside forms or flows are never merged this way.
+- **Restore on single-page apps**: before going to the anchor the ledger presses Escape (closes drawers/menus/dialogs) and reloads when the anchor is the same document (`#/route` change only), then waits one more settle period if the page or the next replay control is not there yet.
+- **Menus never start flows**: names like "Show … Menu" / "Go to … page" open things; only real flow controls (Checkout, Place order, Continue, Register…) start a DFS flow.
+- **Session checks**: login-page URL → lost; auth marker visible → ok; marker hidden → the login keys found in browser storage at `init` decide; no keys → the marker decides.
+- **Links vs. writes**: a link named Edit/Update only opens a page (`nav`); the Save button behind it is the edit. Links to the same URL template with different verbs (`Add to favorites` / `Remove`) are different controls.
+- **Forms and parameters**: every harvest lists the page's `<form>` elements (method, action, input names incl. hidden ones). Query names and request-body names (JSON keys or form fields) of captured calls are recorded too.
+
+## F. Tuning (`init` options)
+
+`--max-actions 600 --max-states 250 --max-depth 8 --stale-k 6 --max-retries 2
+--max-subgoal-depth 3 --max-final-passes 2 --sibling-keep 1 --settle 1.0`
+`--strategy bfs_dfs` (default) | `bfs` | `dfs` (`best_first` reserved for a later experiment)
+`--destructive late|skip|inline|free` (`free`: no guard, edits inline, deletes/bulk at the end on any record; disposable labs only) · `--allow-password-change` (lab only; change it back immediately)
+`--login-url-re` (regex of the login page URL) · `--auth-marker` (regex of a logged-in-only control)
+`--no-anon-sweep` (skip the logged-out sweep) · `--anon-actions 25` (its budget)
+
+Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--sibling-keep 1`.
+
+## G. Troubleshooting
 
 | Symptom | Fix |
 |---|---|
-| Field names found statically never appear at runtime | Mark "awaiting trigger"; complete the permission tree / click advanced filters / try each option of linked selects |
-| Same path with different body shapes | Normal — record one entry per `action`, do not force-merge schemas |
-| Stub responses are fake but you want the params | **Look at the outbound request** body/headers; do not infer from stub responses |
-| 400 reports a nested field | Mind the outer wrappers `data`/`bizData`/`variables` |
-| GraphQL shows only the operation name | Expand the `variables` JSON; find `$var: Type` statically |
-
----
+| `harvest` prints `ERROR could not read location.href` | `playwright-cli list`; if the session is gone, `PW open <TARGET_URL>` then `CS relogin` |
+| `RESULT` always `SAME` after clicks that clearly change the page | raise `--settle` (re-init is not needed: pass `--settle 2` to `harvest`) |
+| `locate` → `NOTFOUND` everywhere | the snapshot is stale: `PW snapshot --filename=<OUT>/snaps/current.yaml` |
+| No APIs recorded although the app calls them | check `SCOPE` (the API may live on another host, e.g. `api.example.com`): add it and re-run; ScopeWeaver's Traffic view is a second source to compare |
+| Multi-page (non-SPA) app: form posts missing | the POST is the page navigation itself; cross-check in ScopeWeaver Traffic and add it with `api --file` from a saved `PW requests --static` output |
+| `harvest` cannot run at all | manual fallback: `PW requests --filter=<scope> > <OUT>/tmp/r.txt`, `CS api --file <OUT>/tmp/r.txt --action A`, `PW requests --clear`, `PW eval "location.href"`, `PW snapshot --filename=<OUT>/snaps/current.yaml`, `CS observe --url <url> --snapshot <OUT>/snaps/current.yaml --from A` |
+| The same flow keeps failing on one step | let the retry limit log it; do not loop by hand |
+| `grep '^VERSION' cs.py` is not `2.6`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
+| `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | `playwright-cli` was called directly: use `PW` (`CS pw --session <SES> --`), which sets `PLAYWRIGHT_MCP_BROWSER=chromium` (an env var in docker-compose does not reach agents) |
+| `playwright-cli open` fails with "Executable doesn't exist … chromium-1255" | the image predates the Dockerfile line that installs `@playwright/cli`'s own Chromium: rebuild the image |
+| form POSTs / page loads missing from `api_list.txt` | newer playwright-cli hides navigations as "static"; v2.2+ re-reads with `--static` automatically, so check the VERSION |
+| `playwright-cli open` fails with "Running as root without --no-sandbox" | create `.playwright/cli.config.json` in the working directory: `{"browser":{"launchOptions":{"chromiumSandbox":false}}}` |
+| Refs look like `f1e13` instead of `e13` | normal after a reload or with frames; use them as given |
+| `GUARD UNVERIFIED` | read the detail: `run-code` not available in this playwright-cli, or the probe returned something other than 409. Continue with the `owncheck`-only policy of SKILL.md §7; mention it in the final answer |
+| `NOT_OWNED` although the row is yours | the record has no visible marker and no id in its link/URL (e.g. basket rows). With a verified guard click it: the guard lets the write through only if the id is owned |
+| Managed crawl: `CS managed` prints `ERROR managed proxy did not answer` | the operator's tagging proxy is down or the console was stopped: stop and report (the operator creates a new batch) |
+| Managed crawl: login answers `403 Operation not allowed` | `write_policy=read_only` and the app's login path is not in `write_allow`: stop and report; the operator adds it in the crawl console |
+| Managed crawl: requests answered `407 Proxy authentication required` | ARTEX 7 proxy with authentication: the browser was opened without the private config. Always open with `CS pw -- open <url>` (it adds `--config`); `CS pw -- close` first if a browser is already open. `ERROR … credential is missing or invalid`: stop and report |
+| Managed crawl: a new intent finds an empty browser | expected: each intent has its own `ARTEX_CRAWL_SESSION`. `CS pw -- open <TARGET_URL>`, `CS relogin`, `CS guard on`, then `CS next`; never `init` again |

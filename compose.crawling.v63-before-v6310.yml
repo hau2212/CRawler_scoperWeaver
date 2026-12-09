@@ -1,4 +1,4 @@
 services:
   artex:
     volumes:
-      - /home/duykhuong/artex-build/artex-v6.3:/app/artex:ro
+      - ${ARTEX_V63_BINARY:-${HOME}/artex-build/artex-v6.3}:/app/artex:ro

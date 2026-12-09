@@ -13,6 +13,6 @@ services:
       ARTEX_PG_DSN: ""
 
     volumes:
-      - /var/lib/artex-v7/runtime-data:/app/data
-      - /var/lib/artex-v7/runtime-keys:/app/keys
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/runtime-data:/app/data
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/runtime-keys:/app/keys
       - ./skills:/app/skills:ro

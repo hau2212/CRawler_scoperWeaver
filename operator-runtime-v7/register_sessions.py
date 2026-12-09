@@ -156,63 +156,10 @@ def register_session(session):
 
 
 def main():
-    if len(sys.argv) != 2:
-        raise SystemExit(
-            "Usage: register_sessions.py <manifest>"
-        )
-
-    if os.geteuid() != 0:
-        raise SystemExit("Operator sudo required")
-
-    manifest = Path(sys.argv[1]).resolve(strict=True)
-    # Only accept the operator-created batch under this manager runtime.
-    config_root = Path(
-        "/home/duykhuong/Artex_Crawling/"
-        "crawler-poc/configs/sessions"
-    ).resolve()
-    if manifest.name != "sessions.json" or manifest.parent.parent != config_root:
-        raise ValueError("manifest outside managed session directory")
-
-    data = json.loads(manifest.read_text())
-
-    sessions = (
-        data if isinstance(data, list)
-        else data.get("sessions", [])
+    raise SystemExit(
+        "Legacy registration disabled. "
+        "Use export_registration.py | sudo artex-register-v7"
     )
-
-    if isinstance(sessions, dict):
-        sessions = list(sessions.values())
-
-    if not sessions:
-        raise SystemExit("No sessions found")
-
-    validated = [
-        validate_session(s) for s in sessions
-    ]
-
-    for key in (
-        "session_id",
-        "proxy_port",
-        "account_tag",
-    ):
-        values = [s[key] for s in validated]
-
-        if len(values) != len(set(values)):
-            raise ValueError(f"Duplicate {key}")
-
-    # Preflight every key before publishing any registrations.
-    keys = [read_key(manifest.parent, s["session_id"]) for s in validated]
-    key_dir = REGISTRY.parent / "crawl-proof-keys"
-    key_dir.mkdir(mode=0o700, exist_ok=True)
-    for session, key in zip(validated, keys):
-        key_path = write_key(key_dir, session["session_id"], key)
-        try:
-            register_session(session)
-        except BaseException:
-            key_path.unlink(missing_ok=True)
-            raise
-
-    print("PASS: Session registration completed")
 
 
 if __name__ == "__main__":
