@@ -1,0 +1,14 @@
+[
+  {
+    "origin": "https://host.docker.internal:5443",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000001.e34fafbeae0b0307f48d6308ff78fbe9689df2ada843a92890e4e71f158a5b79"
+  },
+  {
+    "origin": "https://app.example.test",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000002.8371781cc8756819fee267b50106ad14a3704861cc1a51d2fdf490f3d5045544"
+  },
+  {
+    "origin": "https://api.example.test:8443",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000003.25a01ef3922eee8ad10aaaf6f481f78f4e6b2f53475278d1028e12d3a5234292"
+  }
+]

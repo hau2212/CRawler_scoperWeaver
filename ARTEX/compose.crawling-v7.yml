@@ -1,0 +1,24 @@
+services:
+  artex:
+    environment:
+      SSL_CERT_FILE: /app/data/crawl-tls/native-upstream-ca.pem
+
+      ARTEX_CRAWL_PROJECT_SCOPE_ENABLED: "1"
+      ARTEX_CRAWL_PROOF_ENABLED: "1"
+      ARTEX_CRAWL_PROXY_AUTH_ENABLED: "1"
+
+      ARTEX_CRAWL_REQUIRE_CONNECT_PROOF: "1"
+      ARTEX_CRAWL_STRICT_INTERCEPT: "1"
+
+    volumes:
+      - ${ARTEX_V7_BINARY:-${HOME}/artex-build/artex-v7}:/app/artex:ro
+
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/crawl-sessions:/app/data/crawl-sessions
+
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/crawl-bindings:/app/data/crawl-bindings
+
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/crawl-proof-keys:/app/data/crawl-proof-keys
+
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/crawl-reservations:/app/data/crawl-reservations
+
+      - ${ARTEX_V7_STATE_DIR:-/var/lib/artex-v7}/crawl-projects:/app/data/crawl-projects:ro

@@ -1,0 +1,18 @@
+services:
+  artex:
+    ports: !override
+      - "127.0.0.1:8887:8787"
+      - "127.0.0.1:8888:8788"
+
+    environment:
+      ANTHROPIC_API_KEY: ""
+      OPENAI_API_KEY: ""
+      ARTEX_LLM_PROVIDER: ""
+      ARTEX_LLM_MODEL: ""
+      ARTEX_SECRET_KEY: ""
+      ARTEX_PG_DSN: ""
+
+    volumes:
+      - /var/lib/artex-v7/runtime-data:/app/data
+      - /var/lib/artex-v7/runtime-keys:/app/keys
+      - ./skills:/app/skills:ro
