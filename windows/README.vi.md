@@ -5,7 +5,8 @@ một máy Windows 10/11 bất kỳ, kể cả máy vừa cài lại Windows.
 
 ## Mang sang máy khác
 
-Chỉ cần 2 file (để chung một thư mục, ví dụ trên USB):
+**Không cần clone repo.** Chỉ cần 2 file (để chung một thư mục, ví dụ trên USB); toolkit tự
+clone nhánh `artex-final-demo` vào `workspace\repo` ở bước cài đặt:
 
 ```
 ArtexToolkit.cmd    <- double-click file này
@@ -21,7 +22,22 @@ foreach ($f in 'ArtexToolkit.ps1','ArtexToolkit.cmd') { Invoke-WebRequest "$u/$f
 C:\ArtexToolkit\ArtexToolkit.cmd
 ```
 
-Script tự xin quyền Administrator (UAC: chọn **Yes**).
+Script tự xin quyền Administrator (UAC: chọn **Yes**, mỗi lần mở toolkit đều hỏi).
+Cửa sổ Admin giữ nguyên sau khi chạy xong để đọc kết quả.
+
+Lưu ý khi tải file từ Internet/Zalo/email:
+
+- Windows gắn "Mark of the Web": nếu bị chặn, chuột phải file -> Properties -> tích **Unblock**
+  (hoặc `Unblock-File C:\ArtexToolkit\*`).
+- Windows Defender có thể cách ly file `.ps1`/`.cmd` tải về. Kiểm tra Windows Security ->
+  Protection history, chọn **Restore/Allow** rồi chạy lại.
+
+## Giao diện console
+
+- Toolkit tự đổi font cửa sổ sang **Consolas** (font mặc định Lucida Console không hiển thị được
+  dấu tiếng Việt như `Ư`, `Ố`) và nới cửa sổ rộng 100 cột. Windows Terminal đã có font phù hợp
+  nên không đổi.
+- Menu chia 2 cột. Header hiển thị trạng thái máy và dòng **BƯỚC TIẾP THEO** gợi ý số menu nên chọn.
 
 ## Menu
 
@@ -31,8 +47,8 @@ Script tự xin quyền Administrator (UAC: chọn **Yes**).
 | 2 | Kiểm tra môi trường | Bảng OK / THIẾU / CẢNH BÁO kèm cách sửa (Windows, ảo hoá, RAM, ổ đĩa, Internet, Git, WSL2, Docker, Compose, repo, service, cổng 8787/8788). |
 | 3 / 4 | Khởi động / Dừng ARTEX | Dừng giữ nguyên dữ liệu. |
 | 5 | Mở web + setup token | `http://localhost:8787` |
-| 6 | Project (phạm vi) | Target origin + method + các đường dẫn POST được phép (vd `/rest/user/login`). |
-| 7 | **Tạo proxy** (proxy manager V7) | 1-2 tài khoản; mỗi tài khoản 1 proxy (cổng 8081-8120) gắn tag + chữ ký proof; chạy nền. |
+| 6 | Project (phạm vi) | Target origin + method + các đường dẫn POST được phép. Ngoài GET/HEAD, agent chỉ được gửi POST tới các đường dẫn liệt kê ở đây (thường là trang đăng nhập); bỏ trống = không POST, crawler không đăng nhập được. Với lab Juice Shop mặc định là `/rest/user/login`. |
+| 7 | **Tạo proxy** (proxy manager V7) | 1-2 tài khoản mỗi lần (1 batch); mỗi tài khoản 1 proxy (cổng 8081-8120) gắn tag + chữ ký proof; chạy nền. Câu hỏi giống hệt proxy manager bản Linux. |
 | 8 | **Register session** | Kiểm tra danh tính proxy, ghi session + khoá vào ARTEX, xuất `sessions.json` vào `workspace\manifests`. |
 | 9 | Hướng dẫn tạo task scan | Các bước trên web (Tasks -> New task -> **API Crawling** -> upload manifest -> mật khẩu test -> Create). |
 | 10 | Trạng thái proxy/session | proxy UP/down, registered yes/no. |
@@ -44,6 +60,25 @@ Script tự xin quyền Administrator (UAC: chọn **Yes**).
 | 16 | Xoá toàn bộ session/proxy đã tạo | Làm sạch port ledger + registry. |
 | 17 | Proxy manager gốc (tương tác) | Cửa sổ riêng, hỏi Project/Target/Account đúng như bản Linux. |
 | 18 | Dừng tất cả proxy | |
+
+## Nhiều role, mỗi role nhiều tài khoản
+
+- Mỗi lần chạy `7` tạo **1 batch tối đa 2 tài khoản** (giới hạn thiết kế của PoC V7). Cần nhiều
+  hơn: chạy `7` nhiều lần, mỗi lần một batch (vd batch 1: `admin01/admin` + `admin02/admin`,
+  batch 2: `user01/user` + `user02/user`, ...). Các batch chạy song song được.
+- Sau mỗi batch chạy `8` để register; manifest `sessions.json` gồm các session đã register.
+- Cổng cấp lần lượt trong dải **8081-8120 (tối đa 40 tài khoản)**. Cổng đã cấp **không dùng lại**,
+  kể cả khi đã dừng proxy (`18`), cho tới khi xoá sạch bằng `16`.
+- Tag tài khoản (vd `admin01`) chỉ là nhãn để ARTEX phân biệt traffic. Tên đăng nhập thật nhập ở
+  web (xem bên dưới), không bắt buộc trùng tag.
+
+## Tạo task API Crawling trên web
+
+Tasks -> New task -> **API Crawling** -> upload `sessions.json`. Với mỗi session:
+
+- **Login username**: tên đăng nhập thật trên target, điền sẵn bằng tag tài khoản, sửa tuỳ ý
+  (vd Juice Shop: `admin@juice-sh.op`).
+- **Password**: mật khẩu tài khoản test (không lưu trong manifest).
 
 ## Workspace (mặc định `C:\ARTEX-Workspace`, chọn được nơi khác)
 
@@ -88,7 +123,8 @@ và `register_sessions.py`; chỉ chỉnh dải cổng và đường dẫn regis
 4. `5` lấy setup token, tạo admin, thêm LLM trong Settings.
 5. `7` tạo proxy cho `admin01/admin` và `user01/user` (project `PRJ-001`).
 6. `8` register -> Explorer mở sẵn file manifest.
-7. `9` -> web: Tasks -> New task -> **API Crawling** -> upload manifest -> nhập mật khẩu -> Create.
+7. `9` -> web: Tasks -> New task -> **API Crawling** -> upload manifest -> sửa **Login username**
+   nếu cần -> nhập mật khẩu -> Create.
 8. `10` theo dõi proxy UP; xem Traffic trong ARTEX.
 9. Kết thúc: `15` gỡ (mức 1/2/3).
 
@@ -99,6 +135,11 @@ và `register_sessions.py`; chỉ chỉnh dải cổng và đường dẫn regis
 | "Ảo hoá CPU: TẮT" | Bật Intel VT-x / AMD-V trong BIOS/UEFI. |
 | Chờ Docker Engine quá lâu | Mở Docker Desktop, bấm Accept điều khoản / Skip đăng nhập, rồi chạy lại `1`. |
 | "Docker đang ở chế độ Windows containers" | Chuột phải icon Docker -> Switch to Linux containers. |
+| Toolkit báo web/Docker chưa sẵn sàng dù trình duyệt mở được | Chế độ mạng WSL `mirrored`: `localhost` trỏ `::1` trước, Docker chỉ publish ở `127.0.0.1`. Toolkit đã kiểm tra bằng `127.0.0.1`; nếu trình duyệt lỗi, mở `http://127.0.0.1:8787`. |
+| Chữ tiếng Việt hiện ô vuông / dấu `?` | Font Lucida Console. Toolkit tự đổi Consolas; nếu vẫn lỗi: chuột phải thanh tiêu đề -> Properties -> Font -> Consolas. |
+| File toolkit biến mất / không chạy | Defender cách ly hoặc Mark of the Web: xem mục "Mang sang máy khác". |
+| Đăng nhập Juice Shop thất bại sau khi khởi động lại | DB của Juice Shop reset mỗi lần container chạy lại: dùng lại tài khoản mặc định hoặc tạo lại tài khoản test. |
+| Hết cổng proxy (đã dùng 40) | `16` xoá toàn bộ session/proxy rồi tạo lại. |
 | Cổng 8787/5000 bận | Dừng chương trình chiếm cổng (hoặc Juice Shop cũ) rồi chạy lại. |
 | `git clone` lỗi do antivirus | Chạy lại `1` và đồng ý thêm Defender exclusion cho workspace. |
 | Register báo proxy down | Chạy lại `7` (proxy chưa chạy hoặc đã dừng) rồi `8`. |
