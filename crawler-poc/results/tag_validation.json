@@ -1,0 +1,118 @@
+{
+    "total_tested": 10,
+    "valid_tags": 10,
+    "invalid_tags": 0,
+    "tagging_accuracy": 100.0,
+    "results": [
+        {
+            "button": "Dashboard",
+            "url": "http://127.0.0.1:5000/api/dashboard",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Profile",
+            "url": "http://127.0.0.1:5000/api/profile",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Products",
+            "url": "http://127.0.0.1:5000/api/products",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Product Details",
+            "url": "http://127.0.0.1:5000/api/products/1",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Orders",
+            "url": "http://127.0.0.1:5000/api/orders",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Search",
+            "url": "http://127.0.0.1:5000/api/search",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Filter",
+            "url": "http://127.0.0.1:5000/api/filter",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Statistics",
+            "url": "http://127.0.0.1:5000/api/statistics",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Reports",
+            "url": "http://127.0.0.1:5000/api/reports",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        },
+        {
+            "button": "Settings",
+            "url": "http://127.0.0.1:5000/api/settings",
+            "status_code": 200,
+            "received_tags": {
+                "role_tag": "admin",
+                "account_tag": "admin01",
+                "run_id": "poc-001"
+            },
+            "tag_valid": true
+        }
+    ]
+}

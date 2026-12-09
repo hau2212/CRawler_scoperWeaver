@@ -1,0 +1,6 @@
+services:
+  artex:
+    environment:
+      ARTEX_CRAWL_PROOF_ENABLED: "1"
+      ARTEX_CRAWL_PROXY_AUTH_ENABLED: "1"
+      ARTEX_CRAWL_UI_ACTIONS_ENABLED: "1"
