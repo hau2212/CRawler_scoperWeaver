@@ -1,0 +1,82 @@
+# Windows (Docker Desktop) overlay for ARTEX V7 managed crawling.
+#
+# Used by windows/ArtexToolkit.ps1:
+#   docker compose -p artex -f docker-compose.yml -f windows/compose.windows.yml up -d --build
+# Relative paths below resolve from the repository root (the first file's folder).
+#
+# Why an overlay:
+# * NTFS bind mounts (./data, ./keys, ./skills) cannot keep the 0600/0700 modes and
+#   owners that ARTEX's isolation self-test and the V7 crawl registry check, so data
+#   and keys live in named volumes and skills come from the image (rebuild = update).
+# * The crawler-poc operator (proxy manager + registration) runs in its own Linux
+#   container that shares the ARTEX data volume, instead of on the host with sudo.
+#   ARTEX reaches each proxy at http://host.docker.internal:<port> (port published on
+#   127.0.0.1 only); each proxy forwards to ARTEX's traffic proxy at artex:8788.
+# * V7 security flags are on: project scope, request proof and proxy authentication.
+
+services:
+  operator-init:
+    build:
+      context: .
+      dockerfile: windows/operator/Dockerfile
+    image: artex-operator:local
+    command: ["init"]
+    volumes:
+      - artex-data:/artex-data
+    restart: "no"
+
+  artex:
+    depends_on:
+      operator-init:
+        condition: service_completed_successfully
+    environment:
+      ARTEX_CRAWL_PROJECT_SCOPE_ENABLED: "1"
+      ARTEX_CRAWL_PROOF_ENABLED: "1"
+      ARTEX_CRAWL_PROXY_AUTH_ENABLED: "1"
+    volumes: !override
+      - artex-data:/app/data
+      - artex-keys:/app/keys
+
+  operator:
+    # Same build as operator-init (cached), so compose never tries to pull this image.
+    build:
+      context: .
+      dockerfile: windows/operator/Dockerfile
+    image: artex-operator:local
+    depends_on:
+      operator-init:
+        condition: service_completed_successfully
+    command: ["serve"]
+    environment:
+      ARTEX_CRAWL_PROOF_ENABLED: "1"
+      ARTEX_CRAWL_PROXY_AUTH_ENABLED: "1"
+      ARTEX_CRAWL_HTTPS_ENABLED: "1"
+      ARTEX_CRAWL_UPSTREAM: http://artex:8788
+      ARTEX_CRAWL_UPSTREAM_CA: /artex-data/traffic/_ca/mitmproxy-ca-cert.pem
+      ARTEX_PROJECT_CONFIG: /artex-data/crawl-projects/projects.json
+      ARTEX_SCOPE_CHECKER: /usr/local/bin/crawlscope-check
+      ARTEX_OPERATOR_PORT_END: "8120"
+    ports:
+      - "${ARTEX_OPERATOR_BIND:-127.0.0.1}:8081-8120:8081-8120"
+    volumes:
+      - artex-data:/artex-data
+      - operator-sessions:/opt/crawler-poc/configs/sessions
+      - operator-ports:/opt/crawler-poc/configs/port-ledger
+      - operator-logs:/opt/crawler-poc/logs
+    restart: unless-stopped
+
+  # Optional local lab target (docker compose --profile lab ...): OWASP Juice Shop
+  # on host port 5000, reached by ARTEX as http://host.docker.internal:5000.
+  juice-shop:
+    image: bkimminich/juice-shop:latest
+    profiles: ["lab"]
+    ports:
+      - "127.0.0.1:5000:3000"
+    restart: unless-stopped
+
+volumes:
+  artex-data:
+  artex-keys:
+  operator-sessions:
+  operator-ports:
+  operator-logs:
