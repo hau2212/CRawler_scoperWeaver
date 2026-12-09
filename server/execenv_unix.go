@@ -38,6 +38,8 @@ var executorEnvNames = nameSet(
 	"PLAYWRIGHT_BROWSERS_PATH",
 	"ARTEX_CRAWL_PROXY",
 	"ARTEX_CRAWL_SESSION",
+	"ARTEX_CRAWL_PROXY_AUTH_REQUIRED",
+	"ARTEX_CRAWL_PROXY_PASSWORD",
 	envExecBash, envExecUID, envExecGID, envExecHome,
 )
 

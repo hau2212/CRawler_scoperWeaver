@@ -3163,6 +3163,8 @@ function CreateTaskSheet({
   };
   type CrawlResult = { account: string; taskId: string | null };
   const [crawlMode, setCrawlMode] = React.useState(false);
+  // V63_CRAWL_OPERATOR_DESCRIPTION: separate from standard task description.
+  const [crawlDescription, setCrawlDescription] = React.useState("");
   const [crawlAccounts, setCrawlAccounts] = React.useState<CrawlAccount[]>([]);
   const [crawlResults, setCrawlResults] = React.useState<CrawlResult[]>([]);
   const [crawlConfirmed, setCrawlConfirmed] = React.useState(false);
@@ -3240,6 +3242,7 @@ function CreateTaskSheet({
     if (!next && (creating || crawlLoading || crawlSubmitting.current)) return;
     if (!next) {
       resetCrawlForm();
+      setCrawlDescription("");
       setCrawlMode(false);
     }
     setOpen(next);
@@ -3265,15 +3268,45 @@ function CreateTaskSheet({
         const role = row.role_tag;
         const port = row.proxy_port;
         const target = row.target_url;
-        const targetPattern = /^http:\/\/host\.docker\.internal:(5000|51[0-9]{2})\/?$/;
+        
+const validDynamicTarget = (value: string): boolean => {
+  try {
+    if (value !== value.trim()) return false;
+
+    const u = new URL(value);
+
+    if (u.protocol !== "http:" && u.protocol !== "https:") {
+      return false;
+    }
+
+    if (u.username || u.password || u.search || u.hash) {
+      return false;
+    }
+
+    if (u.pathname !== "/") return false;
+
+    const labels = u.hostname.split(".");
+
+    if (!labels.every(label =>
+      /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label)
+    )) {
+      return false;
+    }
+
+    return value === u.origin || value === `${u.origin}/`;
+  } catch {
+    return false;
+  }
+};
+
         if (typeof session !== "string" || !ident.test(session) ||
             typeof project !== "string" || !ident.test(project) ||
             typeof account !== "string" || !ident.test(account) ||
             typeof role !== "string" || !ident.test(role) ||
             typeof port !== "number" || !Number.isInteger(port) || port < 8081 || port > 8180 ||
             row.proxy_url !== `http://host.docker.internal:${port}` ||
-            typeof target !== "string" || targetPattern.exec(target)?.[0] !== target) {
-          throw new Error("Invalid session or unsupported local HTTP lab target");
+            typeof target !== "string" || !validDynamicTarget(target)) {
+          throw new Error("Invalid session or unsupported HTTP/HTTPS origin");
         }
         return { session, project, account, role, port, target: target.replace(/\/$/, ""), password: "" };
       });
@@ -3287,7 +3320,7 @@ function CreateTaskSheet({
       setCrawlAccounts(rows);
       toast.success("Session manifest loaded. Enter the matching test passwords.");
     } catch {
-      toast.error("Invalid manifest. Use one registered local HTTP lab batch (1–2 accounts, same target).");
+      toast.error("Invalid manifest. Use one registered HTTP/HTTPS project batch (1–2 accounts, same target).");
     } finally {
       setCrawlLoading(false);
     }
@@ -3295,6 +3328,10 @@ function CreateTaskSheet({
 
   async function createManagedCrawlTasks() {
     if (crawlSubmitting.current || creating || crawlLoading || crawlResults.length > 0) return;
+    if (!crawlDescription.trim() || crawlDescription.length > 4000) {
+      toast.error("Enter a crawling description (1–4000 characters).");
+      return;
+    }
     if (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((r) => !r.password)) {
       toast.error("Confirm scope and registered sessions, and enter all test passwords.");
       return;
@@ -3304,16 +3341,16 @@ function CreateTaskSheet({
     try {
       const rows = crawlAccounts;
       const outcomes = await Promise.allSettled(rows.map((row) => api.createTask({
-        name: `V6-CRAWL-${row.account}-${row.role}`,
+        name: `V7-CRAWL-${row.account}-${row.role}`,
         categoryId: categoryID,
-        description: `Authorized local lab API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session.`,
-        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Explore accessible UI menus, pages, tabs and read-only functions. Observe only HTTP requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities, register accounts or perform destructive actions. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
+        description: `Authorized project API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session. Follow the operator context below only within the registered scope and existing crawling restrictions.\n\nOperator description:\n${crawlDescription.trim()}`,
+        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Explore accessible UI menus, pages, tabs and read-only functions. Observe only HTTP/HTTPS requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities, register accounts or perform destructive actions. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
         seedFirstIntent: false,
         coverageEnabled: true,
         crawlSessionId: row.session,
-        credentials: [{ domain: new URL(crawlTarget).hostname, username: row.account, password: row.password, note: `Authorized local lab ${row.role} account` }],
+        credentials: [{ domain: new URL(crawlTarget).hostname, username: row.account, password: row.password, note: `Authorized project ${row.role} account` }],
       })));
       const results: CrawlResult[] = outcomes.map((outcome, i) => ({
         account: rows[i].account,
@@ -3422,7 +3459,7 @@ function CreateTaskSheet({
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant={crawlMode ? "outline" : "default"}
                   disabled={creating || uploading || crawlLoading || crawlResults.length > 0}
-                  onClick={() => { resetCrawlForm(); setCrawlMode(false); }}>
+                  onClick={() => { resetCrawlForm(); setCrawlDescription(""); setCrawlMode(false); }}>
                   Standard task
                 </Button>
                 <Button type="button" variant={crawlMode ? "default" : "outline"}
@@ -3437,7 +3474,25 @@ function CreateTaskSheet({
                 <div className="grid gap-2">
                   <Label htmlFor="crawl-target">Target URL</Label>
                   <Input id="crawl-target" value={crawlTarget} placeholder="Import a registered session manifest" readOnly />
-                  <p className="text-muted-foreground text-xs">V6.2: target is read from the registered manifest. Local HTTP labs on port 5000 or 5100–5199 only; HTTPS is not enabled.</p>
+                  <p className="text-muted-foreground text-xs">V7: HTTP and HTTPS targets are loaded from an operator-approved registered session manifest.</p>
+                </div>
+                <div className="grid gap-2">
+                  <Label htmlFor="crawl-description">Description *</Label>
+                  <Textarea
+                    id="crawl-description"
+                    className="min-h-32"
+                    placeholder="Describe the application, crawling objectives, priority features and restrictions..."
+                    value={crawlDescription}
+                    onChange={(e) => setCrawlDescription(e.target.value)}
+                    maxLength={4000}
+                    required
+                    disabled={creating || crawlLoading || crawlResults.length > 0}
+                    aria-describedby="crawl-description-help"
+                  />
+                  <div className="flex items-start justify-between gap-2 text-xs text-muted-foreground">
+                    <p id="crawl-description-help">Shared instructions for all selected accounts. Registered target, role, session and crawling restrictions still apply. Do not enter passwords or tokens here.</p>
+                    <span className="shrink-0">{crawlDescription.length}/4000</span>
+                  </div>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="crawl-manifest">Registered session manifest (sessions.json)</Label>
@@ -3756,7 +3811,7 @@ function CreateTaskSheet({
             <Button variant="outline" disabled={creating || crawlLoading}>{crawlMode && crawlResults.length > 0 ? "Close" : t("Cancel")}</Button>
           </SheetClose>
           <Button onClick={crawlMode ? createManagedCrawlTasks : createTask}
-            disabled={creating || uploading || crawlLoading || (crawlMode && (!crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((row) => !row.password) || crawlResults.length > 0))}>
+            disabled={creating || uploading || crawlLoading || (crawlMode && (!crawlDescription.trim() || crawlDescription.length > 4000 || !crawlConfirmed || !crawlAccounts.length || crawlAccounts.some((row) => !row.password) || crawlResults.length > 0))}>
             {creating && <Spinner data-icon="inline-start" />}
             {creating ? t("Creating") : crawlMode ? "Create crawling tasks" : t("Create")}
           </Button>

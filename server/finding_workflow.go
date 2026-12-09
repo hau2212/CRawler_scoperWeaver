@@ -156,6 +156,11 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 	return wrTool("bind_finding_traffic", "Bind verified real HTTP traffic to an already-registered finding. finding_id is the standalone finding record ID; do not pass an exploration node ID. All refs in a batch succeed or fail together; duplicate refs do not overwrite existing notes. Binding marks any existing report as pending update; do not re-probe or create duplicate findings just to attach more evidence.",
 		objSchema(map[string]any{"finding_id": strParam("standalone finding record ID, read from the finding_id field of list_task_findings / get_task_node_detail"), "traffic_refs": agent.HintTrafficSchema()}, "finding_id", "traffic_refs"),
 		func(ctx context.Context, raw json.RawMessage) (actool.Result, error) {
+			taskID, scopeErr := crawlTrafficTaskID(ctx)
+			if scopeErr != nil || s == nil || s.m == nil || s.m.pg == nil {
+				return actool.Errorf("evidence unavailable in task scope"), nil
+			}
+
 			if !s.m.pg.GetBool(settingAgentTrafficBinding, false) {
 				return actool.Errorf("agent automatic traffic binding is disabled; enable it in system settings, or bind manually on the page."), nil
 			}
@@ -167,15 +172,31 @@ func (s *Server) toolBindFindingTraffic() actool.CoreTool {
 				return actool.Errorf(err.Error()), nil
 			}
 			id := parseProfileID(args.FindingID)
-			if err := s.agentFindingTrafficAccess(ctx, id, true); err != nil {
-				return actool.Errorf(err.Error()), nil
+			scopedCtx, err := s.crawlSnapshotReadContext(ctx, id)
+			if err != nil {
+				return actool.Errorf("evidence unavailable in task scope"), nil
 			}
+			ctx = scopedCtx
 			if len(args.Refs) == 0 {
 				return actool.Errorf("binding requires at least one verified traffic_refs entry; no need to call this tool when there is no traffic"), nil
+			}
+			// Validate every existing reference before adding new evidence.
+			existing, err := s.m.pg.GetFindingTraffic(ctx, id)
+			if err != nil || existing == nil || s.checkCrawlSnapshotRead(ctx, id, existing.Bindings) != nil {
+				return actool.Errorf("evidence unavailable in task scope"), nil
+			}
+			ctx, err = s.prepareCrawlEvidence(ctx, taskID, args.Refs)
+			if err != nil {
+				return actool.Errorf("traffic unavailable in finding task scope"), nil
 			}
 			list, err := s.evidenceStore().Bind(ctx, id, args.Refs)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
+			}
+			// The returned list may have changed concurrently; never expose an
+			// unchecked snapshot. This is an output guard, not a DB rollback.
+			if list == nil || s.checkCrawlSnapshotRead(ctx, id, list.Bindings) != nil {
+				return actool.Errorf("evidence unavailable in task scope"), nil
 			}
 			return jsonResult(trafficSummary(list))
 		})

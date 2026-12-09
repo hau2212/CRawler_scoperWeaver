@@ -245,7 +245,7 @@ func TestAdversarialReplayConcurrentBypassAndApply(t *testing.T) {
 // stream phase is the path the plain response test cannot reach.
 func TestAdversarialReplayBypassCoversSSE(t *testing.T) {
 	tr, _, _ := startProxy(t)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		fl := w.(http.Flusher)

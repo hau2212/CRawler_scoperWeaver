@@ -46,6 +46,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { api } from "@/lib/api";
+import { CRAWL_FIELDS, crawlParams, type CrawlFilters, type CrawlMode, type CrawlOwnership } from "@/lib/crawl-traffic";
 import { formatBytes, formatShortDateTime } from "@/lib/format";
 import { setVisibleInterval } from "@/lib/polling";
 import { useStoredSortPreference } from "@/lib/sort-preference";
@@ -97,6 +98,8 @@ const SORT_STORAGE_KEY = "traffic-sort";
 // which the backend reads as either an exact code or an "Nxx" class band.
 const STATUS_BUCKETS = ["2xx", "3xx", "4xx", "5xx"];
 
+type OwnedExchange = TrafficExchange & CrawlOwnership;
+
 export default function TrafficPage() {
   const [viewTab, setViewTab] = React.useState<"exchanges" | "hooks">("exchanges");
   // The sidebar's company switcher narrows the list to that company's hosts.
@@ -126,8 +129,17 @@ export default function TrafficPage() {
   const [respMaxQ, setRespMaxQ] = React.useState("");
   const [sort, setSort] = useStoredSortPreference<SortField>(SORT_STORAGE_KEY, SORT_FIELDS, "ts", "desc");
 
-  const [traffic, setTraffic] = React.useState<TrafficResp | null>(null);
-  const [selected, setSelected] = React.useState<TrafficExchange | null>(null);
+  const [crawlDraft, setCrawlDraft] = React.useState<CrawlFilters>({});
+  const [crawlFilter, setCrawlFilter] = React.useState<CrawlFilters>({});
+  const crawlActive = crawlParams(crawlFilter).toString() !== "";
+  const crawlPending = crawlParams(crawlDraft).toString() !== crawlParams(crawlFilter).toString();
+  const requestKey = JSON.stringify([page, size, hostQ, method, queryQ, bodyQ, pathQ, statusFilter,
+    rewrittenFilter, respMinQ, respMaxQ, sort, companyId, crawlParams(crawlFilter).toString()]);
+  const [trafficSnapshot, setTraffic] = React.useState<{ key: string; data: TrafficResp } | null>(null);
+  const [trafficError, setTrafficError] = React.useState<{ key: string; message: string } | null>(null);
+  // Never display the previous scope while a new filter is loading or has failed.
+  const traffic = trafficSnapshot?.key === requestKey ? trafficSnapshot.data : null;
+  const [selected, setSelected] = React.useState<OwnedExchange | null>(null);
   const [detail, setDetail] = React.useState<TrafficDetail | null>(null);
   const [detailLoading, setDetailLoading] = React.useState(false);
   const [detailTab, setDetailTab] = React.useState("request");
@@ -214,12 +226,16 @@ export default function TrafficPage() {
           sort: sort.field,
           order: sort.direction,
           company: companyId,
+          crawl: crawlFilter,
         })
         .then((r) => {
-          if (alive) setTraffic(r);
+          if (alive) {
+            setTraffic({ key: requestKey, data: r });
+            setTrafficError(null);
+          }
         })
-        .catch(() => {
-          // Keep the last successful snapshot during transient refresh failures.
+        .catch((error: unknown) => {
+          if (alive) setTrafficError({ key: requestKey, message: error instanceof Error ? error.message : String(error) });
         });
       api
         .trafficHosts()
@@ -254,7 +270,28 @@ export default function TrafficPage() {
     sort,
     reloadTick,
     companyId,
+    crawlFilter,
+    requestKey,
   ]);
+
+  const applyCrawl = (next: CrawlFilters) => {
+    setCrawlFilter(next);
+    setCrawlDraft(next);
+    setPage(0);
+    setSelectedFlows(new Set());
+    setSelectedHosts([]);
+    setSelected(null);
+    setDetail(null);
+    setLinking(false);
+    setDeleteMode(null);
+    setPickerOpen(false);
+  };
+  // Company scoping is not currently supported by HAR export; do not silently
+  // export a wider dataset. Bulk deletion also ignores the new ownership filters.
+  const bulkBlocked = crawlActive || crawlPending || Boolean(companyId);
+  const exportBlocked = crawlPending || Boolean(companyId) ||
+    host.trim() !== hostQ || query.trim() !== queryQ || body.trim() !== bodyQ ||
+    path.trim() !== pathQ || respMin.trim() !== respMinQ || respMax.trim() !== respMaxQ;
 
   // Delete traffic for the current host filter (substring) or the checked
   // hosts (exact batch), then refetch.
@@ -288,7 +325,7 @@ export default function TrafficPage() {
   };
 
   const confirmDelete = () => {
-    if (!deleteMode) return;
+    if (!deleteMode || bulkBlocked) return;
     setDeleting(true);
     const mode = deleteMode;
     requestDelete(mode)
@@ -317,7 +354,7 @@ export default function TrafficPage() {
       })
       .catch((e) => {
         // Keep the confirmation open so the user can retry a failed deletion.
-        if (mode === "all") toast.error(t("Purge failed: {error}", { error: (e as Error).message }));
+        toast.error((e as Error).message);
       })
       .finally(() => setDeleting(false));
   };
@@ -399,6 +436,7 @@ export default function TrafficPage() {
   };
 
   const handleHarExport = async () => {
+    if (exportBlocked || !traffic || !total) return;
     setHarExporting(true);
     try {
       const meta = await api.trafficExportHAR({
@@ -411,6 +449,9 @@ export default function TrafficPage() {
         rewritten: rewrittenFilter,
         respMin: respMinQ,
         respMax: respMaxQ,
+        crawl: crawlFilter,
+        sort: sort.field,
+        order: sort.direction,
       });
       if (meta.truncated) {
         toast.warning(
@@ -430,7 +471,7 @@ export default function TrafficPage() {
     }
   };
 
-  const exchanges = React.useMemo(() => traffic?.exchanges ?? [], [traffic]);
+  const exchanges = React.useMemo<OwnedExchange[]>(() => traffic?.exchanges ?? [], [traffic]);
   const total = traffic?.total ?? exchanges.length;
   const pageCount = Math.max(1, Math.ceil(total / size));
   const rangeStart = total === 0 ? 0 : page * size + 1;
@@ -480,7 +521,8 @@ export default function TrafficPage() {
             variant="outline"
             size="sm"
             className="h-8"
-            disabled={harExporting || !traffic?.count}
+            disabled={harExporting || exportBlocked || !total}
+            title={companyId ? "HAR export is unavailable with a company selected. Clear the company filter first." : "Export all matching exchanges, subject to server limits"}
             onClick={() => void handleHarExport()}
           >
             {harExporting ? <Loader2Icon className="size-3.5 animate-spin" /> : <DownloadIcon className="size-3.5" />}
@@ -629,7 +671,7 @@ export default function TrafficPage() {
                 variant="destructive"
                 size="sm"
                 className="w-full"
-                disabled={selectedHosts.length === 0}
+                disabled={selectedHosts.length === 0 || bulkBlocked}
                 onClick={() => {
                   setDeleteMode("selected");
                   setPickerOpen(false);
@@ -647,7 +689,7 @@ export default function TrafficPage() {
           variant="destructive"
           size="sm"
           className="h-8"
-          disabled={!hostQ || deleting}
+          disabled={!hostQ || deleting || bulkBlocked}
           title={hostQ ? undefined : t("Select a target on the left or enter a host first")}
           onClick={() => setDeleteMode("filter")}
         >
@@ -660,7 +702,7 @@ export default function TrafficPage() {
           variant="outline"
           size="sm"
           className="h-8 text-destructive hover:bg-destructive/10 hover:text-destructive"
-          disabled={!traffic?.count || deleting}
+          disabled={!traffic?.count || deleting || bulkBlocked}
           title={traffic?.count ? t("Delete all traffic and compact storage") : t("No traffic records yet")}
           onClick={() => setDeleteMode("all")}
         >
@@ -800,6 +842,42 @@ export default function TrafficPage() {
         ) : null}
       </div>
 
+      <section className="space-y-2 rounded-md border p-3" aria-label="Crawl ownership filters">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-medium text-sm">Crawl ownership</span>
+          <select
+            aria-label="Traffic ownership mode"
+            className="h-8 rounded-md border bg-background px-2 text-xs"
+            value={crawlDraft.crawl_mode ?? "all"}
+            onChange={(e) => {
+              const mode = e.target.value as CrawlMode;
+              setCrawlDraft((old) => mode === "legacy" ? { crawl_mode: mode } : { ...old, crawl_mode: mode });
+            }}
+          >
+            <option value="all">All traffic</option>
+            <option value="managed">Managed</option>
+            <option value="legacy">Legacy / unowned</option>
+          </select>
+          <Button size="sm" variant="outline" disabled={!crawlPending} onClick={() => applyCrawl(crawlDraft)}>Apply</Button>
+          <Button size="sm" variant="ghost" disabled={!crawlActive && !crawlPending} onClick={() => applyCrawl({})}>Reset ownership</Button>
+          <span className="text-xs text-muted-foreground">{crawlPending ? "Unapplied changes" : crawlActive ? "Ownership filter active" : "No ownership filter"}</span>
+        </div>
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
+          {CRAWL_FIELDS.map(([key, label]) => (
+            <label key={key} className="min-w-0 space-y-1 text-xs text-muted-foreground">
+              <span>{label}</span>
+              <Input className="h-8 font-mono text-xs" value={crawlDraft[key] ?? ""}
+                disabled={crawlDraft.crawl_mode === "legacy"}
+                placeholder="Exact value"
+                onChange={(e) => setCrawlDraft((old) => ({ ...old, [key]: e.target.value }))} />
+            </label>
+          ))}
+        </div>
+        <p className="text-xs text-muted-foreground">Exact server-side filters. HAR uses the applied ownership filters. Bulk deletion is disabled while a company or ownership filter is selected.</p>
+        {Boolean(companyId) && <p className="text-xs text-muted-foreground">Clear the company filter to export HAR.</p>}
+        {trafficError?.key === requestKey && <p role="alert" className="text-xs text-destructive">Traffic load failed: {trafficError.message}</p>}
+      </section>
+
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-sm text-muted-foreground">
           {t("{count} flows selected", { count: selectedFlows.size })}
@@ -847,6 +925,7 @@ export default function TrafficPage() {
                   <TableHead className="w-44">host</TableHead>
                   <TableHead className="w-20">{t("Method")}</TableHead>
                   <TableHead>URL</TableHead>
+                  <TableHead className="w-40">Account / Role</TableHead>
                   <SortableHead
                     field="status"
                     label={t("Status")}
@@ -909,6 +988,14 @@ export default function TrafficPage() {
                         ) : null}
                       </div>
                     </TableCell>
+                    <TableCell className="max-w-40 text-xs">
+                      {e.crawl_task_id ? (
+                        <div className="space-y-0.5" title={`${e.crawl_project_id ?? ""} / Task ${e.crawl_task_id}`}>
+                          <div className="truncate font-medium">{e.crawl_account_tag ?? "—"}</div>
+                          <div className="truncate text-muted-foreground">{e.crawl_role_tag ?? "—"} · Task {e.crawl_task_id}</div>
+                        </div>
+                      ) : <span className="text-muted-foreground">Legacy / unowned</span>}
+                    </TableCell>
                     <TableCell>
                       <span
                         className={cn("font-mono text-xs font-semibold tabular-nums", httpStatusTone(e.status))}
@@ -922,8 +1009,8 @@ export default function TrafficPage() {
                 ))}
                 {exchanges.length === 0 && (
                   <TableRow>
-                    <TableCell colSpan={8} className="py-12 text-center text-sm text-muted-foreground">
-                      {traffic === null ? t("Loading…") : t("No matching traffic.")}
+                    <TableCell colSpan={9} className="py-12 text-center text-sm text-muted-foreground">
+                      {trafficError?.key === requestKey && !traffic ? "Unable to load traffic" : traffic === null ? t("Loading…") : t("No matching traffic.")}
                     </TableCell>
                   </TableRow>
                 )}
@@ -967,6 +1054,16 @@ export default function TrafficPage() {
                 </div>
                 <SheetTitle className="break-all font-mono">{selected.host}</SheetTitle>
                 <SheetDescription className="break-all font-mono">{selected.url}</SheetDescription>
+                {selected.crawl_task_id ? (
+                  <dl className="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md border p-2 text-xs">
+                    {CRAWL_FIELDS.map(([key, label]) => (
+                      <div key={key} className="min-w-0">
+                        <dt className="text-muted-foreground">{label}</dt>
+                        <dd className="break-all font-mono">{selected[key] ?? "—"}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : <p className="text-xs text-muted-foreground">Legacy / unowned — no verified crawl ownership</p>}
               </SheetHeader>
               <Tabs value={detailTab} onValueChange={setDetailTab} className="min-h-0 flex-1 gap-0">
                 <TabsList className={cn("mx-5 mt-4 grid w-auto", hasStream ? "grid-cols-4" : "grid-cols-3")}>
@@ -987,7 +1084,7 @@ export default function TrafficPage() {
                       </TabsTrigger>
                     </span>
                   ) : (
-                    <TabsTrigger value="replay">{t("Replay")}</TabsTrigger>
+                    <TabsTrigger value="replay" disabled={Boolean(selected.crawl_task_id)} title={selected.crawl_task_id ? "Managed traffic replay is not scoped to its crawl session" : undefined}>{t("Replay")}</TabsTrigger>
                   )}
                 </TabsList>
                 <TabsContent value="request" className="min-h-0 overflow-auto">
@@ -1015,7 +1112,7 @@ export default function TrafficPage() {
                     <StreamMessagesPanel exchangeId={selected.id} kind={streamKind} />
                   </TabsContent>
                 )}
-                {!hasStream && (
+                {!hasStream && !selected.crawl_task_id && (
                   // Kept mounted so edits survive a look at another tab.
                   <TabsContent value="replay" forceMount className="min-h-0 overflow-auto data-[state=inactive]:hidden">
                     {detailLoading || !detail ? (
@@ -1091,7 +1188,7 @@ export default function TrafficPage() {
                 e.preventDefault();
                 confirmDelete();
               }}
-              disabled={deleting}
+              disabled={deleting || bulkBlocked}
               className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
             >
               {deleting

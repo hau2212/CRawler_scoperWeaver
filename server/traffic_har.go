@@ -13,17 +13,25 @@ import (
 
 func parseTrafficPageQuery(q url.Values) traffic.PageQuery {
 	return traffic.PageQuery{
-		Host:      q.Get("host"),
-		Method:    q.Get("method"),
-		Query:     q.Get("q"),
-		Body:      q.Get("body"),
-		Path:      q.Get("path"),
-		Status:    q.Get("status"),
-		Rewritten: q.Get("rewritten"),
-		RespMin:   int64(atoiDefault(q.Get("resp_min"), -1)),
-		RespMax:   int64(atoiDefault(q.Get("resp_max"), -1)),
-		Sort:      q.Get("sort"),
-		Order:     q.Get("order"),
+		CrawlProjectID:    q.Get("crawl_project_id"),
+		CrawlTaskID:       q.Get("crawl_task_id"),
+		CrawlSessionID:    q.Get("crawl_session_id"),
+		CrawlAccountTag:   q.Get("crawl_account_tag"),
+		CrawlRoleTag:      q.Get("crawl_role_tag"),
+		CrawlTargetOrigin: q.Get("crawl_target_origin"),
+		CrawlProxyPort:    q.Get("crawl_proxy_port"),
+		CrawlMode:         q.Get("crawl_mode"),
+		Host:              q.Get("host"),
+		Method:            q.Get("method"),
+		Query:             q.Get("q"),
+		Body:              q.Get("body"),
+		Path:              q.Get("path"),
+		Status:            q.Get("status"),
+		Rewritten:         q.Get("rewritten"),
+		RespMin:           int64(atoiDefault(q.Get("resp_min"), -1)),
+		RespMax:           int64(atoiDefault(q.Get("resp_max"), -1)),
+		Sort:              q.Get("sort"),
+		Order:             q.Get("order"),
 	}
 }
 

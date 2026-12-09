@@ -423,7 +423,21 @@ playwright-cli show --annotate
 Before running Playwright CLI, configure the runtime:
 
 ```bash
-export TMPDIR="$HOME/pw-tmp"
+# Keep the same temporary/socket namespace across calls for this worker only.
+: "${ARTEX_CRAWL_SESSION:?Missing crawl session}"
+: "${ARTEX_CRAWL_PROXY:?Missing crawl proxy}"
+: "${HOME:?Missing executor home}"
+if [[ ! "$ARTEX_CRAWL_SESSION" =~ ^[A-Za-z0-9_-]{1,256}$ ]]; then
+    echo "Invalid crawl browser session" >&2
+    exit 1
+fi
+case "$ARTEX_CRAWL_PROXY" in
+    http://host.docker.internal:808[1-9]|http://host.docker.internal:80[9][0-9]|http://host.docker.internal:81[0-7][0-9]|http://host.docker.internal:8180) ;;
+    *) echo "Invalid managed crawl proxy" >&2; exit 1 ;;
+esac
+pw_namespace=$(printf '%s' "$ARTEX_CRAWL_SESSION" | sha256sum) || exit 1
+pw_namespace=${pw_namespace:0:32}
+export TMPDIR="$HOME/pw-tmp/$pw_namespace"
 export PLAYWRIGHT_MCP_BROWSER=chromium
 # Required for managed ARTEX crawling tasks.
 : "${ARTEX_CRAWL_PROXY:?Missing crawl proxy}"
@@ -431,9 +445,59 @@ export PLAYWRIGHT_MCP_BROWSER=chromium
 
 export PLAYWRIGHT_MCP_PROXY_SERVER="$ARTEX_CRAWL_PROXY"
 export PLAYWRIGHT_MCP_PROXY_BYPASS='<-loopback>'
-mkdir -p "$TMPDIR"
-chmod 700 "$TMPDIR"
+if [[ -L "$HOME/pw-tmp" || -L "$TMPDIR" ]]; then
+    echo "Unexpected browser temp symlink" >&2
+    exit 1
+fi
+(umask 077; mkdir -p -- "$TMPDIR") || exit 1
+chmod 700 -- "$TMPDIR" || exit 1
+# Proxy authentication is opt-in on both control plane and Proxy Manager.
+if [[ "${ARTEX_CRAWL_PROXY_AUTH_REQUIRED:-0}" == 1 ]]; then
+    : "${ARTEX_CRAWL_PROXY_PASSWORD:?Missing assigned proxy credential}"
+    if [[ ! "$ARTEX_CRAWL_PROXY_PASSWORD" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Invalid assigned proxy credential" >&2
+        exit 1
+    fi
+    unset PLAYWRIGHT_MCP_PROXY_SERVER PLAYWRIGHT_MCP_PROXY_BYPASS
+    export ARTEX_CRAWL_BROWSER_CONFIG="$TMPDIR/proxy-config.json"
+    python3 - <<'ARTEX_PROXY_CONFIG_PY' || exit 1
+import json, os, tempfile
+p = os.environ["ARTEX_CRAWL_BROWSER_CONFIG"]
+config = {"browser":{"browserName":"chromium","launchOptions":{
+    "headless":True,"proxy":{"server":os.environ["ARTEX_CRAWL_PROXY"],
+    "username":"artex-crawl","password":os.environ["ARTEX_CRAWL_PROXY_PASSWORD"],
+    "bypass":"<-loopback>"}}}}
+fd, tmp = tempfile.mkstemp(prefix="proxy-config-", dir=os.path.dirname(p))
+try:
+    with os.fdopen(fd,"w") as f:
+        json.dump(config,f)
+    os.replace(tmp,p)
+finally:
+    if os.path.exists(tmp): os.unlink(tmp)
+ARTEX_PROXY_CONFIG_PY
+else
+    unset ARTEX_CRAWL_BROWSER_CONFIG
+fi
 ```
+
+When `ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1`, open the assigned session with
+`playwright-cli -s="$ARTEX_CRAWL_SESSION" open "$APPROVED_URL" --config="$ARTEX_CRAWL_BROWSER_CONFIG"`.
+Use the same session and TMPDIR for subsequent calls. Never print, copy into
+facts, or disclose the credential or the private config. Remove that config
+when closing your own session. Unauthenticated Bash HTTP requests will get
+407; for an explicitly approved read-only curl call use the assigned proxy
+and its credential from the environment (do not paste its value into commands).
+Do not fall back to another proxy or direct network access. These are cooperative
+runtime instructions, not OS-level isolation.
+
+
+For managed crawling, keep `TMPDIR` unchanged for every invocation of the
+same worker and always call `playwright-cli -s="$ARTEX_CRAWL_SESSION" ...`.
+Use the current task/intent working directory for artifacts. Close only the
+assigned session; do not use global browser cleanup, attach to another
+session, reuse another profile, or override the assigned proxy. This is
+namespace separation, not a security boundary between same-UID workers.
+
 
 Runtime requirements:
 

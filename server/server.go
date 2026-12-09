@@ -915,6 +915,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/audit", s.getAudit)
 	mux.HandleFunc("POST /api/gc", s.gc)
 	mux.HandleFunc("GET /api/traffic", s.getTraffic)
+	mux.HandleFunc("GET /api/api-inventory", s.getAPIInventoryV647)
+	mux.HandleFunc("GET /api/api-inventory/detail", s.getAPIInventoryDetailV647)
+	mux.HandleFunc("GET /api/api-inventory/stats", s.getAPIInventoryStatsV647)
+	mux.HandleFunc("GET /api/api-inventory/export", s.getAPIInventoryExportV649)
 	mux.HandleFunc("GET /api/traffic/hosts", s.getTrafficHosts)
 	mux.HandleFunc("DELETE /api/traffic", s.deleteTraffic)
 	mux.HandleFunc("DELETE /api/traffic/hosts", s.deleteTrafficHosts)
@@ -1885,7 +1889,15 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
+		if crawlErr := enforceRuntimeProjectPolicy(
+			s.m.dir, crawlSession.ToBinding("1"),
+		); crawlErr != nil {
+			writeErr(w, 403, "crawl project policy rejected")
+			return
+		}
+
 		if crawlErr := reserveCrawlSession(
+
 			filepath.Join(s.m.dir, "crawl-reservations"),
 			crawlSession.SessionID,
 		); crawlErr != nil {

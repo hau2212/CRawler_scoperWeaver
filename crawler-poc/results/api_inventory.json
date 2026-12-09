@@ -1,0 +1,121 @@
+{
+    "target": "http://127.0.0.1:5000",
+    "total_buttons": 10,
+    "completed_actions": 10,
+    "total_requests": 10,
+    "unique_apis": 10,
+    "apis": [
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/dashboard",
+            "path": "/api/dashboard",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/profile",
+            "path": "/api/profile",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/products",
+            "path": "/api/products",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/products/1",
+            "path": "/api/products/1",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/orders",
+            "path": "/api/orders",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/search",
+            "path": "/api/search",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/filter",
+            "path": "/api/filter",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/statistics",
+            "path": "/api/statistics",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/reports",
+            "path": "/api/reports",
+            "status_code": 200,
+            "resource_type": "fetch"
+        },
+        {
+            "method": "GET",
+            "url": "http://127.0.0.1:5000/api/settings",
+            "path": "/api/settings",
+            "status_code": 200,
+            "resource_type": "fetch"
+        }
+    ],
+    "actions": [
+        {
+            "button": "Dashboard",
+            "status": "completed"
+        },
+        {
+            "button": "Profile",
+            "status": "completed"
+        },
+        {
+            "button": "Products",
+            "status": "completed"
+        },
+        {
+            "button": "Product Details",
+            "status": "completed"
+        },
+        {
+            "button": "Orders",
+            "status": "completed"
+        },
+        {
+            "button": "Search",
+            "status": "completed"
+        },
+        {
+            "button": "Filter",
+            "status": "completed"
+        },
+        {
+            "button": "Statistics",
+            "status": "completed"
+        },
+        {
+            "button": "Reports",
+            "status": "completed"
+        },
+        {
+            "button": "Settings",
+            "status": "completed"
+        }
+    ]
+}

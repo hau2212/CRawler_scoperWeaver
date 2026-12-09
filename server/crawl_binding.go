@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/Autumn-27/artex/internal/crawlscope"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -29,6 +30,21 @@ var crawlLabTarget = regexp.MustCompile(`^http://host\.docker\.internal:(5000|51
 
 func validCrawlLabTarget(raw string) bool {
 	return crawlLabTarget.MatchString(raw)
+}
+
+// Dynamic targets require operator-approved project scope.
+func validCrawlTarget(raw string) bool {
+	if validCrawlLabTarget(raw) {
+		return true
+	}
+
+	if os.Getenv("ARTEX_CRAWL_PROJECT_SCOPE_ENABLED") != "1" {
+		return false
+	}
+
+	origin, err := crawlscope.CanonicalOrigin(raw)
+
+	return err == nil && origin == raw
 }
 
 func (b CrawlBinding) Validate() error {
@@ -72,8 +88,8 @@ func (b CrawlBinding) Validate() error {
 		return fmt.Errorf("invalid crawl proxy port")
 	}
 
-	if !validCrawlLabTarget(b.TargetURL) {
-		return fmt.Errorf("invalid lab target URL: use host.docker.internal:5000 or 5100-5199 (HTTP origin only)")
+	if !validCrawlTarget(b.TargetURL) {
+		return fmt.Errorf("invalid crawl target or dynamic project scope disabled")
 	}
 
 	return nil

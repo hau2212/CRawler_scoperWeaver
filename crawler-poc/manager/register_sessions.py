@@ -4,6 +4,9 @@ import re
 import http.client
 import sys
 from pathlib import Path
+from crawl_key_store import read_key, write_key
+from project_policy import validate_project_target
+from target_validation import valid_dynamic_target
 
 REGISTRY = Path(
     "/home/duykhuong/Artex_Crawling/"
@@ -90,13 +93,18 @@ def validate_session(session):
     if session.get("proxy_url") != expected:
         raise ValueError("Proxy URL mismatch")
 
-    if not valid_lab_target(session.get("target_url")):
-        raise ValueError("Invalid local HTTP lab origin (5000 or 5100-5199)")
+    if not valid_dynamic_target(session.get("target_url")):
+        raise ValueError("Invalid canonical HTTP/HTTPS target")
 
     pid = session.get("pid")
 
     if type(pid) is not int or pid <= 0:
         raise ValueError("Invalid proxy PID")
+
+    validate_project_target(
+        session["project_id"],
+        session["target_url"],
+    )
 
     os.kill(pid, 0)
 
@@ -159,7 +167,11 @@ def main():
     if os.geteuid() != 0:
         raise SystemExit("Operator sudo required")
 
-    manifest = Path(sys.argv[1])
+    manifest = Path(sys.argv[1]).resolve(strict=True)
+    # Only accept the operator-created batch under this manager runtime.
+    config_root = (Path(__file__).resolve().parent.parent / "configs" / "sessions").resolve()
+    if manifest.name != "sessions.json" or manifest.parent.parent != config_root:
+        raise ValueError("manifest outside managed session directory")
 
     data = json.loads(manifest.read_text())
 
@@ -188,8 +200,17 @@ def main():
         if len(values) != len(set(values)):
             raise ValueError(f"Duplicate {key}")
 
-    for session in validated:
-        register_session(session)
+    # Preflight every key before publishing any registrations.
+    keys = [read_key(manifest.parent, s["session_id"]) for s in validated]
+    key_dir = REGISTRY.parent / "crawl-proof-keys"
+    key_dir.mkdir(mode=0o700, exist_ok=True)
+    for session, key in zip(validated, keys):
+        key_path = write_key(key_dir, session["session_id"], key)
+        try:
+            register_session(session)
+        except BaseException:
+            key_path.unlink(missing_ok=True)
+            raise
 
     print("PASS: Session registration completed")
 

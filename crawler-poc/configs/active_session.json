@@ -1,0 +1,6 @@
+{
+  "project_id": "PRJ-001",
+  "target_url": "http://host.docker.internal:5000",
+  "account_tag": "admin01",
+  "role_tag": "admin"
+}

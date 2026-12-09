@@ -32,6 +32,15 @@ func (t *Traffic) ExchangeExists(ctx context.Context, id string) (bool, error) {
 	if t == nil {
 		return false, errors.New("traffic recording store unavailable")
 	}
+	if scope := crawlEvidenceScope(ctx); scope != nil {
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if err := t.checkCrawlRead(scope, id, false); err != nil {
+			return false, err
+		}
+		return true, nil
+	}
 	var one int
 	err := t.db.QueryRowContext(ctx, `SELECT 1 FROM exchanges WHERE id=?`, id).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -49,6 +58,11 @@ func (t *Traffic) ReadEvidence(ctx context.Context, ids []string, consume func(E
 	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if scope := crawlEvidenceScope(ctx); scope != nil {
+		if err := t.checkEvidenceIDs(ctx, scope, ids); err != nil {
+			return err
+		}
+	}
 	for _, id := range ids {
 		if err := ctx.Err(); err != nil {
 			return err

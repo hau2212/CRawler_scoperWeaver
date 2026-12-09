@@ -4,6 +4,7 @@
 // are passed through and formatted at the call site.
 
 import { t } from "@/i18n";
+import { crawlParams, crawlQuerySuffix, type CrawlFilters } from "@/lib/crawl-traffic";
 import type { ChatMention } from "@/lib/chat-mentions";
 import { MOCK } from "@/lib/mock/enabled";
 import { mockHandle } from "@/lib/mock/handler";
@@ -878,6 +879,7 @@ export const api = {
       sort?: string;
       order?: string;
       company?: number | null;
+      crawl?: CrawlFilters;
     } = {},
   ) =>
     get<TrafficResp>(
@@ -893,7 +895,7 @@ export const api = {
         (opts.respMax ? `&resp_max=${encodeURIComponent(opts.respMax)}` : "") +
         (opts.sort ? `&sort=${encodeURIComponent(opts.sort)}` : "") +
         (opts.order ? `&order=${encodeURIComponent(opts.order)}` : "") +
-        (opts.company ? `&company=${opts.company}` : ""),
+        (opts.company ? `&company=${opts.company}` : "") + crawlQuerySuffix(opts.crawl),
     ),
   trafficExchange: (id: string) => get<TrafficDetail>(`/traffic/exchange?id=${encodeURIComponent(id)}`),
   // One page of a WebSocket/SSE exchange's messages, in order.
@@ -942,10 +944,15 @@ export const api = {
       rewritten?: string;
       respMin?: string;
       respMax?: string;
+      crawl?: CrawlFilters;
+      sort?: string;
+      order?: string;
     } = {},
   ): Promise<TrafficHARExportMeta> => {
     if (MOCK) throw new Error(t("HAR export is not available in mock mode"));
-    const qs = new URLSearchParams();
+    const qs = crawlParams(opts.crawl);
+    if (opts.sort) qs.set("sort", opts.sort);
+    if (opts.order) qs.set("order", opts.order);
     if (opts.host) qs.set("host", opts.host);
     if (opts.method && opts.method !== "all") qs.set("method", opts.method);
     if (opts.q) qs.set("q", opts.q);

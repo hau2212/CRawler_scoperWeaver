@@ -61,7 +61,9 @@ type WebSearchOpts struct {
 }
 
 type Worker struct {
-	crawlRuntime *CrawlRuntime
+	crawlRuntime          *CrawlRuntime
+	crawlUIActionRecorder CrawlUIActionRecorder
+	crawlUIObservationRecorder CrawlUIObservationRecorder
 
 	findingRecorder FindingRecorder
 	// triage is the advisory decision-model client for closed-list judgements,
@@ -558,7 +560,14 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// low-value calls. The rest of the SDK default tools (Read/Write/Edit/LS/Bash/Sleep)
 	// are kept as usual.
 	base = append(base, defaultToolsExcept(w.workDir, "MultiEdit", "Glob", "Grep")...)
-	ctx = WithRunInfo(ctx, RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID})
+	runInfo := RunInfo{TaskID: taskID, ExplorationID: explorationID(ts), IntentID: intent.ID}
+	ctx = WithRunInfo(ctx, runInfo)
+	if tool := w.crawlUIActionTool(runInfo, WorkerSessionID(ts.ID(), intent.ID)); tool != nil {
+		base = append(base, tool)
+	}
+	if tool := w.crawlUIObservationTool(runInfo, WorkerSessionID(ts.ID(), intent.ID)); tool != nil {
+		base = append(base, tool)
+	}
 	tools, def, cleanup := AugmentTools(WithToolQuery(ctx, nodeSummary(intent)), "worker", base)
 	defer cleanup()
 
@@ -591,6 +600,8 @@ func (w *Worker) execute(ctx context.Context, name string, taskID int64, as *db.
 	// carry target-influenced fields (PageTitle, Description, etc.) and go into
 	// the launch user message inside workerEnv's data envelope (#124).
 	dynamicTail += renderIntentTask(intent)
+	dynamicTail += crawlUIActionGuidance(tools)
+	dynamicTail += crawlUIObservationGuidance(tools)
 	if as != nil {
 		if ids := intentAssetIDs(intent); len(ids) > 0 {
 			if assets, err := as.GetByIDs(ids); err == nil && len(assets) > 0 {

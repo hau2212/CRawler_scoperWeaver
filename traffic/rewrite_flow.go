@@ -455,6 +455,11 @@ func (s *sink) Request(f *mproxy.Flow) {
 	if s.t == nil || f.Request == nil || f.Request.URL == nil {
 		return
 	}
+	// Managed capture is observational only; never run rewrite or tamper hooks.
+	if authenticatedCrawlOwner(f.Request.Raw()) != nil {
+		return
+	}
+	stripCrawlHeader(f.Request.Header, "X-Artex-Crawl-Proof")
 	// Strip the internal replay bypass header unconditionally before forwarding
 	// or running rules; honour it only when its value matches a registered nonce.
 	if nonce, present := takeReplayNonce(f.Request.Header); present && consumeReplayNonce(nonce) {
@@ -502,6 +507,10 @@ func (s *sink) Request(f *mproxy.Flow) {
 // the plain record.
 func (s *sink) Response(f *mproxy.Flow) {
 	if f.Request == nil || f.Response == nil {
+		return
+	}
+	if authenticatedCrawlOwner(f.Request.Raw()) != nil {
+		s.t.record(f)
 		return
 	}
 	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
@@ -567,6 +576,13 @@ func (s *sink) applyResponse(f *mproxy.Flow, set *rewrite.Set, hooks *HookSet, i
 // upgrade, with no response on the flow: nothing of the handshake can change
 // there, so every candidate rule is traced "not rewritten: stream".
 func (s *sink) rewriteStream(f *mproxy.Flow, kind string) (rq requestView, rs responseView, lines []rewrite.TraceLine, res rewrite.Result) {
+	if authenticatedCrawlOwner(f.Request.Raw()) != nil {
+		rq = flowRequestView(f.Request)
+		if kind == "sse" {
+			rs = flowResponseView(f.Response)
+		}
+		return rq, rs, nil, rewrite.Result{}
+	}
 	if _, bypassed := s.bypass.LoadAndDelete(keyOf(f)); bypassed {
 		rq = flowRequestView(f.Request)
 		if kind == "sse" {

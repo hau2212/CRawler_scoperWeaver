@@ -66,7 +66,7 @@ func TestReplayThroughProxy(t *testing.T) {
 	tr, _, _ := startProxy(t)
 	plain := httptest.NewServer(http.HandlerFunc(echoHandler))
 	t.Cleanup(plain.Close)
-	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(echoHandler))
+	tlsSrv := newVerifiedTLSTestServer(http.HandlerFunc(echoHandler))
 	t.Cleanup(tlsSrv.Close)
 
 	for _, tc := range []struct{ name, base string }{

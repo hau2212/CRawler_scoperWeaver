@@ -96,6 +96,11 @@ func isolationSpec(p ExecPrivilege, t IsolationTargets) isolationProbeSpec {
 	if t.DataDir != "" {
 		spec.Unreadable = append(spec.Unreadable, filepath.Join(t.DataDir, "traffic", "_ca", "mitmproxy-ca.pem"))
 	}
+	for _, dir := range crawlProtectedStorage(t.DataDir) {
+		spec.Unreadable = append(spec.Unreadable, dir)
+		spec.Unwritable = append(spec.Unwritable, dir)
+	}
+
 	// The directories of the keys, the config and the data: an agent process that
 	// can create an entry there can plant a key, a config or a whole data tree that
 	// the server uses at its next start.

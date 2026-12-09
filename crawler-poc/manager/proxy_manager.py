@@ -9,6 +9,9 @@ import uuid
 
 from pathlib import Path
 from datetime import datetime
+from crawl_key_store import generate_key
+from project_policy import validate_project_target
+from target_validation import valid_dynamic_target
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -18,7 +21,10 @@ LOG_DIR = BASE_DIR / "logs" / "proxy"
 MITMDUMP = BASE_DIR / ".venv" / "bin" / "mitmdump"
 ADDON = BASE_DIR / "proxy" / "tag_proxy_v4.py"
 
-UPSTREAM = "http://127.0.0.1:8788"
+UPSTREAM = os.environ.get(
+    "ARTEX_CRAWL_UPSTREAM",
+    "http://127.0.0.1:8788"
+)
 LISTEN_HOST = "127.0.0.1"
 START_PORT = 8081
 END_PORT = 8180
@@ -127,14 +133,16 @@ class ProxyManager:
         account_tag,
         role_tag
     ):
-        if not valid_tag(project_id) or not valid_lab_target(target_url):
-            raise ValueError("Invalid project or local HTTP lab origin")
+        if not valid_tag(project_id) or not valid_dynamic_target(target_url):
+            raise ValueError("Invalid project or canonical HTTP/HTTPS origin")
         target_url = target_url.rstrip("/")
         if not valid_tag(account_tag):
             raise ValueError("Invalid account tag")
 
         if not valid_tag(role_tag):
             raise ValueError("Invalid role tag")
+
+        validate_project_target(project_id, target_url)
 
         port = allocate_port(self.used_ports)
         self.used_ports.add(port)
@@ -150,6 +158,8 @@ class ProxyManager:
             "proxy_port": port
         }
 
+        # Secret file is separate from JSON and the exported manifest.
+        generate_key(self.config_dir, session_id)
         config_path = self.config_dir / f"{session_id}.json"
 
         config_path.write_text(
@@ -175,6 +185,14 @@ class ProxyManager:
             str(port),
             "--set",
             "connection_strategy=lazy",
+            "--set",
+            "ssl_insecure=false",
+            "--set",
+            "ssl_verify_upstream_trusted_ca="
+            + os.environ.get(
+                "ARTEX_CRAWL_UPSTREAM_CA",
+                str(BASE_DIR / "configs" / "tls" / "upstream-ca-bundle.pem")
+            ),
             "-s",
             str(ADDON)
         ]
@@ -261,14 +279,14 @@ def main():
     os.umask(0o077)
 
     print("=" * 60)
-    print("ARTEX MULTI-PORT CRAWLING MANAGER V6.2")
+    print("ARTEX DYNAMIC HTTP/HTTPS CRAWLING MANAGER V7")
     print("=" * 60)
 
     project_id = input("Project ID: ").strip()
     target_url = input("Target URL: ").strip()
 
-    if not valid_tag(project_id) or not valid_lab_target(target_url):
-        raise ValueError("Use a valid project ID and approved local HTTP lab origin (5000 or 5100-5199)")
+    if not valid_tag(project_id) or not valid_dynamic_target(target_url):
+        raise ValueError("Use a valid project ID and operator-approved HTTP/HTTPS origin")
     target_url = target_url.rstrip("/")
 
     count = int(input("Number of accounts: "))

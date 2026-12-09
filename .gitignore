@@ -66,3 +66,26 @@ posture-runs/
 
 # benchmark runner output (one dir per run)
 benchmark-results/
+.env.v7
+
+# ARTEX V7 runtime
+/.env
+/.env.v7
+/data/
+/keys/
+.venv/
+__pycache__/
+node_modules/
+/web/out/
+/web/out-v7/
+/crawler-poc/logs/
+/crawler-poc/configs/sessions/
+/crawler-poc/configs/port-ledger/
+/crawler-poc/configs/tls/
+/crawler-poc/lab_v2/tls/
+*.bak
+*.bak.*
+*.backup.yml
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

@@ -274,6 +274,9 @@ func PrepareExecPrivilege(p *ExecPrivilege, dataDir, keyDir, configPath string) 
 	if err := shareRunDirs(dataDir, gid); err != nil {
 		return fmt.Errorf("share the run directories with the executor group: %w", err)
 	}
+	if err := prepareCrawlStorage(*p, dataDir); err != nil {
+		return fmt.Errorf("protect crawl storage: %w", err)
+	}
 	agent.SetRunDirMaker(func(base, leaf string) error { return makeRunDir(base, leaf, gid) })
 	agent.SetSpillDirMaker(
 		func(base, dir string) error { return makeSpillDir(base, dir, gid) },

@@ -41,7 +41,16 @@ func resolveCrawlBinding(
 		)
 	}
 
+	if err := enforceRuntimeProjectPolicy(
+		dataDir, *binding,
+	); err != nil {
+		return nil, fmt.Errorf(
+			"project policy rejected: %w", err,
+		)
+	}
+
 	return binding, nil
+
 }
 
 func (s *Server) configureCrawlWorker(
@@ -68,6 +77,21 @@ func (s *Server) configureCrawlWorker(
 		binding.ProxyURL,
 		binding.SessionID,
 	)
+	if os.Getenv(crawlUIActionFlag) == "1" && os.Getenv("ARTEX_CRAWL_PROOF_ENABLED") == "1" {
+		wk.SetCrawlUIActionRecorder(s.m.recordCrawlUIAction)
+		wk.SetCrawlUIObservationRecorder(s.m.recordCrawlUIObservation)
+	}
+	if os.Getenv("ARTEX_CRAWL_PROXY_AUTH_ENABLED") == "1" {
+		password := ""
+		if os.Getenv("ARTEX_CRAWL_PROOF_ENABLED") == "1" {
+			var authErr error
+			password, authErr = loadCrawlProxyPassword(s.m.dir, binding)
+			if authErr != nil {
+				log.Printf("[crawl] task=%s proxy credential unavailable", t.ID)
+			}
+		}
+		wk.SetCrawlProxyAuth(password)
+	}
 
 	log.Printf(
 		"[crawl] task=%s session=%s account=%s role=%s proxy=%s",

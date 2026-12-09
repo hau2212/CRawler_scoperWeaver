@@ -98,7 +98,7 @@ func allMessages(t *testing.T, tr *Traffic, id string) []StreamMessage {
 func echoWSServer(t *testing.T) *httptest.Server {
 	t.Helper()
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -220,7 +220,7 @@ func TestWebSocketMessagesRecorded(t *testing.T) {
 
 func TestSSEEventsRecorded(t *testing.T) {
 	tr, _, proxyURL := startProxy(t)
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.WriteHeader(200)
 		fl := w.(http.Flusher)
@@ -454,7 +454,7 @@ func TestStreamPayloadSpillsAboveInlineLimit(t *testing.T) {
 func TestWebSocketFinalMessageOnClose(t *testing.T) {
 	tr, _, proxyURL := startProxy(t)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -550,7 +550,7 @@ func TestWebSocketConcurrentDirections(t *testing.T) {
 	const n = 200
 	tr, _, proxyURL := startProxy(t)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {
 			return

@@ -56,12 +56,18 @@ func (t *Traffic) ExportHosts(hosts []string, dir string) (int64, error) {
 	if t == nil || len(hosts) == 0 {
 		return 0, nil
 	}
-	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
-		return 0, err
-	}
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
 	unique := uniqueArchiveHosts(hosts)
+	if len(unique) == 0 {
+		return 0, nil
+	}
+	if err := t.checkCrawlHostArchiveLocked(unique); err != nil {
+		return 0, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "blobs"), 0o700); err != nil {
+		return 0, err
+	}
 	placeholders := make([]string, len(unique))
 	args := make([]any, len(unique))
 	for i, host := range unique {

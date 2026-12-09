@@ -1,0 +1,34 @@
+[
+  {
+    "name": "http_lab",
+    "method": "GET",
+    "origin": "http://host.docker.internal:5101",
+    "uri": "/api/products",
+    "body": "",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000001.664b03d8b450f418e8c891abb15e18e2a7806cd45a93eac4802e243d2aa44c7e"
+  },
+  {
+    "name": "https_lab",
+    "method": "GET",
+    "origin": "https://host.docker.internal:5443",
+    "uri": "/api/products",
+    "body": "",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000002.62487d25cc431b6ca8d1157e38bf93c7d141e1f8426cba58b1ff026c1bbf766d"
+  },
+  {
+    "name": "https_domain",
+    "method": "GET",
+    "origin": "https://app.example.test",
+    "uri": "/api/users?page=1",
+    "body": "",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000003.ddf301b6ec59cb284fdb6e22004f21cad2f7b497fed9035a19f01f9daab771fe"
+  },
+  {
+    "name": "https_custom_port",
+    "method": "POST",
+    "origin": "https://api.example.test:8443",
+    "uri": "/login",
+    "body": "a=1",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000004.8bef37df56332043c2bebfed5ef19e33a916ae93bd027f2b58fd9048d32c4e2d"
+  }
+]

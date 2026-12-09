@@ -140,7 +140,7 @@ func TestBashPacingThroughProxy(t *testing.T) {
 	defer marked.Close()
 	unmarked := httptest.NewServer(handler)
 	defer unmarked.Close()
-	tlsSrv := httptest.NewTLSServer(handler)
+	tlsSrv := newVerifiedTLSTestServer(handler)
 	defer tlsSrv.Close()
 	// The MITM leaf for a bare IP has no IP SAN: address the TLS target by name.
 	tlsURL := strings.Replace(tlsSrv.URL, "127.0.0.1", "localhost", 1)

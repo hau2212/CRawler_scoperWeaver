@@ -174,7 +174,22 @@ func (s *Server) bindFindingTraffic(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, 400, "no traffic selected")
 		return
 	}
-	out, err := s.evidenceStore().Bind(r.Context(), id, body.Refs)
+	finding, err := s.m.pg.GetFinding(id)
+	if err != nil || finding == nil {
+		writeErr(w, 404, "finding unavailable")
+		return
+	}
+	if finding.TaskID == nil || *finding.TaskID <= 0 {
+		writeErr(w, 403, "finding has no valid task ownership")
+		return
+	}
+
+	ctx, err := s.prepareCrawlEvidence(r.Context(), strconv.FormatInt(*finding.TaskID, 10), body.Refs)
+	if err != nil {
+		writeErr(w, 403, "traffic unavailable in finding task scope")
+		return
+	}
+	out, err := s.evidenceStore().Bind(ctx, id, body.Refs)
 	if err != nil {
 		evidenceError(w, err)
 		return
@@ -382,10 +397,18 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 			if err := s.agentFindingTrafficAccess(ctx, id, false); err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
+			scopedCtx, err := s.crawlSnapshotReadContext(ctx, id)
+			if err != nil {
+				return actool.Errorf("evidence unavailable in task scope"), nil
+			}
+			ctx = scopedCtx
 			if len(a.BindingID) == 0 {
 				list, err := s.m.pg.GetFindingTraffic(ctx, id)
 				if err != nil {
 					return actool.Errorf(err.Error()), nil
+				}
+				if list == nil || s.checkCrawlSnapshotRead(ctx, id, list.Bindings) != nil {
+					return actool.Errorf("evidence unavailable in task scope"), nil
 				}
 				return jsonResult(trafficSummary(list))
 			}
@@ -394,7 +417,10 @@ func (s *Server) toolGetFindingTraffic() actool.CoreTool {
 			}
 			store := s.evidenceStore()
 			var result any
-			err := store.WithBinding(ctx, id, bid, func(b db.FindingTrafficBinding) error {
+			err = store.WithBinding(ctx, id, bid, func(b db.FindingTrafficBinding) error {
+				if b.ID != bid || s.checkCrawlSnapshotRead(ctx, id, []db.FindingTrafficBinding{b}) != nil {
+					return errCrawlAgentScope
+				}
 				preview, err := readEvidencePreview(store, b.Snapshot, a.Side, a.Offset, a.Length)
 				if err != nil {
 					return err

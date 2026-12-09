@@ -7,6 +7,7 @@ package traffic
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -32,6 +33,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/Autumn-27/artex/db"
+	"github.com/Autumn-27/artex/internal/crawlproof"
 	"github.com/Autumn-27/artex/traffic/rewrite"
 	"github.com/Autumn-27/norma/permission"
 	actool "github.com/Autumn-27/norma/tool"
@@ -237,12 +239,15 @@ const TrafficGetDescription = "Fetch the raw request/response of one captured tr
 
 // Traffic runs the recording proxy and owns the file tree + index.
 type Traffic struct {
-	dir   string
-	addr  string
-	db    *sql.DB
-	wmu   sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
-	seq   atomic.Int64
-	proxy *mproxy.Proxy
+	crawlProofResolver CrawlProofResolver
+	crawlRequestPolicy CrawlRequestPolicy
+	crawlProofVerifier crawlproof.Verifier
+	dir                string
+	addr               string
+	db                 *sql.DB
+	wmu                sync.Mutex // serializes record() vs DeleteHost (incl. blob GC)
+	seq                atomic.Int64
+	proxy              *mproxy.Proxy
 	// fts reports whether the full-text index is available. False on a driver
 	// build without FTS5: recording and metadata search still work, body search
 	// degrades to unsupported rather than erroring.
@@ -338,7 +343,7 @@ func Open(dir, addr string) (*Traffic, error) {
 
 	p, err := mproxy.NewProxy(&mproxy.Options{
 		Addr:        addr,
-		SslInsecure: true,
+		SslInsecure: false,
 		CaRootPath:  filepath.Join(dir, "_ca"),
 	})
 	if err != nil {
@@ -366,8 +371,14 @@ func Open(dir, addr string) (*Traffic, error) {
 	// can't intercept without breaking (see maybePassthrough). Those are tunneled
 	// transparently so the request still reaches the target instead of being killed.
 	p.SetShouldInterceptRule(func(req *http.Request) bool {
+		if os.Getenv("ARTEX_CRAWL_STRICT_INTERCEPT") == "1" {
+			return true
+		}
 		return !t.tunneling(hostOnly(req.Host))
 	})
+	p.SetAuthProxy(t.authenticateCrawlRequest)
+	p.SetAuthHTTPSRequest(t.authenticateCrawlHTTPSRequest)
+
 	p.AddAddon(&sink{t: t})
 	t.proxy = p
 	t.sweeping.Go(t.sweepSnapshots) // stops on t.closed; Close waits for it
@@ -425,6 +436,9 @@ func (t *Traffic) initIndex() error {
 	}
 	if _, err := conn.ExecContext(ctx, indexSchema); err != nil {
 		return err
+	}
+	if err := ensureCrawlOwnershipSchema(ctx, conn); err != nil {
+		return fmt.Errorf("crawl ownership migration: %w", err)
 	}
 	if err := ensureExchangeRewritesHookColumns(ctx, conn); err != nil {
 		return err
@@ -626,6 +640,12 @@ type sink struct {
 // connection, but only for errors the proxy itself caused — a target that is
 // simply down/filtered would fail without us too, and must stay MITM'd+recorded.
 func (t *Traffic) maybePassthrough(f *mproxy.Flow, err error) {
+	// Verified managed traffic must not trigger passthrough fallback.
+	if f != nil && f.Request != nil &&
+		authenticatedCrawlOwner(f.Request.Raw()) != nil {
+		return
+	}
+
 	if err == nil || f == nil || f.Request == nil || f.Request.URL == nil || !proxyCausedErr(err) {
 		return
 	}
@@ -685,10 +705,12 @@ func (t *Traffic) record(f *mproxy.Flow) {
 // requestView is the request an exchange records: what the client sent, which
 // is not the flow's request once a rule rewrote it.
 type requestView struct {
-	method string
-	url    *url.URL // nil when the original request is unavailable and Raw() is nil
-	proto  string
-	header http.Header
+	// Internal metadata only; never populated from unverified headers.
+	crawlOwner *crawlOwnership
+	method     string
+	url        *url.URL // nil when the original request is unavailable and Raw() is nil
+	proto      string
+	header     http.Header
 	// rawHost is the client's Host header (Raw().Host), "" when unknown.
 	rawHost string
 	body    []byte
@@ -708,6 +730,7 @@ func flowRequestView(r *mproxy.Request) requestView {
 	v := requestView{method: r.Method, url: r.URL, proto: r.Proto, header: r.Header, body: r.Body}
 	if raw := r.Raw(); raw != nil {
 		v.rawHost = raw.Host
+		v.crawlOwner = authenticatedCrawlOwner(raw)
 	}
 	return v
 }
@@ -732,6 +755,10 @@ func (t *Traffic) recordViews(rq requestView, rs responseView, lines []rewrite.T
 }
 
 func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.TraceLine) *ftsJob {
+	if err := rq.crawlOwner.validate(rq.url); err != nil {
+		slog.Error("[traffic] invalid crawl ownership", "err", err)
+		return nil
+	}
 	// Decoding a compressed body is CPU work on up to maxIndexBody bytes each;
 	// it runs before the write lock so concurrent records do not wait on it.
 	reqIdx, reqDecoded := indexBody(rq.header, rq.body)
@@ -749,7 +776,11 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	method := rq.method
 	now := time.Now()
-	id := t.newExchangeID(now)
+	id, err := t.newExchangeID(now)
+	if err != nil {
+		slog.Error("[traffic] failed to generate exchange id", "err", err)
+		return nil
+	}
 
 	ct := rs.header.Get("Content-Type")
 	reqHead := requestHead(rq, uri)
@@ -784,20 +815,18 @@ func (t *Traffic) writeViews(rq requestView, rs responseView, lines []rewrite.Tr
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
 
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		fail("clearing rewrite trace", err)
-		return nil
-	}
 	// path stays empty for db-resident exchanges; a non-empty path marks a legacy
 	// row whose bodies still live in the old on-disk tree (see Get).
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+	res, err := tx.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		id, now.Unix(), host, method, tmpl, url, rs.status, ct,
 		len(rq.body), len(rs.body))
 	if err != nil {
 		fail("writing index", err)
+		return nil
+	}
+	if err := persistCrawlOwnership(tx, id, rq.crawlOwner); err != nil {
+		fail("writing crawl ownership", err)
 		return nil
 	}
 	rowid, err := res.LastInsertId()
@@ -806,7 +835,7 @@ VALUES(?,?,?,?,?,?,?,?,?,?,'')`,
 		return nil
 	}
 
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,?,?)`,
 		id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead, respB.inline, nullIfEmpty(respB.hash)); err != nil {
 		fail("writing body", err)
@@ -872,10 +901,14 @@ func appliedRules(lines []rewrite.TraceLine) (bool, []int64) {
 	return rewritten, ids
 }
 
-// newExchangeID names a recorded exchange: unix seconds plus a rolling sequence.
-func (t *Traffic) newExchangeID(now time.Time) string {
-	n := t.seq.Add(1)
-	return fmt.Sprintf("%d-%04d", now.Unix(), n%10000)
+// newExchangeID keeps the timestamp prefix and adds 128 random bits. IDs
+// no longer depend on a per-process counter or its reset/wrap behavior.
+func (t *Traffic) newExchangeID(now time.Time) (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate traffic id: %w", err)
+	}
+	return fmt.Sprintf("%d-%s", now.Unix(), hex.EncodeToString(b[:])), nil
 }
 
 // storedBody is one body after the inline/spill decision: inline is what goes in
@@ -1222,17 +1255,24 @@ func clampBlobRange(offset, length, size int64) (off, n int64, empty bool) {
 
 // ExchangeMeta is one row of the index (returned by Search and Page).
 type ExchangeMeta struct {
-	ID          string `json:"id"`
-	TS          int64  `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URLTemplate string `json:"url_template"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
-	Path        string `json:"path"`
-	Rewritten   bool   `json:"rewritten"`
+	CrawlProjectID    string `json:"crawl_project_id,omitempty"`
+	CrawlTaskID       string `json:"crawl_task_id,omitempty"`
+	CrawlSessionID    string `json:"crawl_session_id,omitempty"`
+	CrawlAccountTag   string `json:"crawl_account_tag,omitempty"`
+	CrawlRoleTag      string `json:"crawl_role_tag,omitempty"`
+	CrawlProxyPort    int    `json:"crawl_proxy_port,omitempty"`
+	CrawlTargetOrigin string `json:"crawl_target_origin,omitempty"`
+	ID                string `json:"id"`
+	TS                int64  `json:"ts"`
+	Host              string `json:"host"`
+	Method            string `json:"method"`
+	URLTemplate       string `json:"url_template"`
+	URL               string `json:"url"`
+	Status            int    `json:"status"`
+	ContentType       string `json:"content_type"`
+	RespLen           int    `json:"resp_len"`
+	Path              string `json:"path"`
+	Rewritten         bool   `json:"rewritten"`
 }
 
 const rewrittenExistsSQL = `EXISTS(SELECT 1 FROM exchange_rewrites r WHERE r.exchange_id=exchanges.id AND r.outcome='applied')`
@@ -1273,6 +1313,24 @@ func (t *Traffic) Search(host string, page, size int) ([]ExchangeMeta, error) {
 // full-text index, or when the store is unavailable; callers keep the
 // activity-only classification in that case.
 func (t *Traffic) ResponseContaining(lines []string, fromTS, toTS int64) (id string, ok bool, err error) {
+	return t.responseContainingScoped(nil, lines, fromTS, toTS)
+}
+
+// ResponseContainingForAgent accepts only a server-resolved scope. Nil means
+// legacy-only access, not the unrestricted operator lookup.
+func (t *Traffic) ResponseContainingForAgent(identity *CrawlProofIdentity, lines []string, fromTS, toTS int64) (string, bool, error) {
+	o := crawlOwnership{}
+	if identity != nil {
+		o = crawlOwnership(*identity)
+		u, err := url.Parse(o.TargetOrigin)
+		if err != nil || o.validate(u) != nil {
+			return "", false, errCrawlReadDenied
+		}
+	}
+	return t.responseContainingScoped(&o, lines, fromTS, toTS)
+}
+
+func (t *Traffic) responseContainingScoped(scope *crawlOwnership, lines []string, fromTS, toTS int64) (id string, ok bool, err error) {
 	if t == nil || len(lines) == 0 {
 		return "", false, nil
 	}
@@ -1281,9 +1339,11 @@ func (t *Traffic) ResponseContaining(lines []string, fromTS, toTS int64) (id str
 		if !hasFTS {
 			return "", false, nil
 		}
+		predicate, scopeArgs := crawlReadFilter(scope)
+		args := append([]any{fromTS, toTS, arg}, scopeArgs...)
 		rows, qerr := t.db.Query(`SELECT id FROM exchanges
-WHERE ts>=? AND ts<=? AND `+cond+`
-ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
+WHERE ts>=? AND ts<=? AND `+cond+` AND (`+predicate+`)
+ORDER BY ts DESC LIMIT 8`, args...)
 		if qerr != nil {
 			return "", false, qerr
 		}
@@ -1301,6 +1361,9 @@ ORDER BY ts DESC LIMIT 8`, fromTS, toTS, arg)
 			return "", false, err
 		}
 		for _, cand := range ids {
+			if err := t.checkCrawlRead(scope, cand, false); err != nil {
+				continue
+			}
 			_, resp, gerr := t.Get(cand)
 			if gerr != nil {
 				continue
@@ -1361,19 +1424,27 @@ const (
 // of -1 skip the response-size bounds. An empty Sort/Order defaults to
 // newest-first by timestamp.
 type PageQuery struct {
-	Host      string   // host substring
-	Hosts     []string // exact host allowlist (company scope); empty = no filter
-	MatchNone bool     // force an empty result (a company that owns no host yet)
-	Method    string   // exact method (case-insensitive)
-	Query     string   // broad search box: metadata columns OR captured text
-	Body      string   // content box: captured request/response text only (full-text)
-	Path      string   // url_template substring — the vulnerability's path
-	Status    string   // exact code ("404") or class bucket ("4xx")
-	Rewritten string   // all (default) | rewritten (or true) | original (or false)
-	RespMin   int64    // minimum resp_len, or -1 when unset
-	RespMax   int64    // maximum resp_len, or -1 when unset
-	Sort      string   // ts | status | resp_len (default ts)
-	Order     string   // asc | desc (default desc)
+	CrawlProjectID    string
+	CrawlTaskID       string
+	CrawlSessionID    string
+	CrawlAccountTag   string
+	CrawlRoleTag      string
+	CrawlTargetOrigin string
+	CrawlProxyPort    string
+	CrawlMode         string
+	Host              string   // host substring
+	Hosts             []string // exact host allowlist (company scope); empty = no filter
+	MatchNone         bool     // force an empty result (a company that owns no host yet)
+	Method            string   // exact method (case-insensitive)
+	Query             string   // broad search box: metadata columns OR captured text
+	Body              string   // content box: captured request/response text only (full-text)
+	Path              string   // url_template substring — the vulnerability's path
+	Status            string   // exact code ("404") or class bucket ("4xx")
+	Rewritten         string   // all (default) | rewritten (or true) | original (or false)
+	RespMin           int64    // minimum resp_len, or -1 when unset
+	RespMax           int64    // maximum resp_len, or -1 when unset
+	Sort              string   // ts | status | resp_len (default ts)
+	Order             string   // asc | desc (default desc)
 }
 
 // rewriteFilterSQL turns a rewritten filter token into a SQL condition over
@@ -1423,6 +1494,44 @@ func (t *Traffic) pageWhere(f PageQuery) (where string, args []any) {
 		}
 		where += cond
 		args = append(args, vs...)
+	}
+	// Operator-selected exact filters, not an authorization decision.
+	// Every predicate is applied before COUNT, LIMIT and HAR selection.
+	switch f.CrawlMode {
+	case "", "all":
+	case "managed":
+		add("crawl_task_id IS NOT NULL")
+	case "legacy":
+		pred, args := crawlReadFilter(&crawlOwnership{})
+		add(pred, args...)
+	default:
+		add("1=0")
+	}
+	if f.CrawlProjectID != "" {
+		add("crawl_project_id=?", f.CrawlProjectID)
+	}
+	if f.CrawlTaskID != "" {
+		add("crawl_task_id=?", f.CrawlTaskID)
+	}
+	if f.CrawlSessionID != "" {
+		add("crawl_session_id=?", f.CrawlSessionID)
+	}
+	if f.CrawlAccountTag != "" {
+		add("crawl_account_tag=?", f.CrawlAccountTag)
+	}
+	if f.CrawlRoleTag != "" {
+		add("crawl_role_tag=?", f.CrawlRoleTag)
+	}
+	if f.CrawlTargetOrigin != "" {
+		add("crawl_target_origin=?", f.CrawlTargetOrigin)
+	}
+	if f.CrawlProxyPort != "" {
+		port, err := strconv.Atoi(f.CrawlProxyPort)
+		if err != nil || port < 8081 || port > 8180 || strconv.Itoa(port) != f.CrawlProxyPort {
+			add("1=0")
+		} else {
+			add("crawl_proxy_port=?", port)
+		}
 	}
 	if h := strings.TrimSpace(f.Host); h != "" {
 		add("host LIKE ?", "%"+h+"%")
@@ -1508,7 +1617,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	}
 	// id embeds capture timestamp + sequence, so a trailing id DESC makes the order
 	// total and pagination stable even when the sort column has many ties.
-	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + ` FROM exchanges` +
+	sel := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path,` + rewrittenExistsSQL + `,COALESCE(crawl_project_id,''),COALESCE(crawl_task_id,''),COALESCE(crawl_session_id,''),COALESCE(crawl_account_tag,''),COALESCE(crawl_role_tag,''),COALESCE(crawl_proxy_port,0),COALESCE(crawl_target_origin,'') FROM exchanges` +
 		where + ` ORDER BY ` + col + ` ` + dir + `, id DESC LIMIT ? OFFSET ?`
 	qargs := append(append([]any{}, args...), size, page*size)
 	rs, err := t.db.Query(sel, qargs...)
@@ -1518,7 +1627,7 @@ func (t *Traffic) Page(f PageQuery, page, size int) (rows []ExchangeMeta, total 
 	defer rs.Close()
 	for rs.Next() {
 		var m ExchangeMeta
-		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten); err != nil {
+		if err := rs.Scan(&m.ID, &m.TS, &m.Host, &m.Method, &m.URLTemplate, &m.URL, &m.Status, &m.ContentType, &m.RespLen, &m.Path, &m.Rewritten, &m.CrawlProjectID, &m.CrawlTaskID, &m.CrawlSessionID, &m.CrawlAccountTag, &m.CrawlRoleTag, &m.CrawlProxyPort, &m.CrawlTargetOrigin); err != nil {
 			return nil, 0, err
 		}
 		rows = append(rows, m)
@@ -1614,6 +1723,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 	like := "%" + host + "%"
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if err := t.checkCrawlBulkDeleteLocked(`host LIKE ?`, like); err != nil {
+		return 0, err
+	}
 	// Resolved before the rows go away: with a substring match, the index is the
 	// only record of which host directories the filter actually hit.
 	legacy, err := t.hostTrees(`host LIKE ?`, like)
@@ -1666,6 +1778,9 @@ func (t *Traffic) DeleteHost(host string) (int64, error) {
 func (t *Traffic) DeleteAll() (deleted int64, reclaimed int64, err error) {
 	t.wmu.Lock()
 	defer t.wmu.Unlock()
+	if err := t.checkCrawlBulkDeleteLocked(`1=1`); err != nil {
+		return 0, 0, err
+	}
 	before := t.indexBytes()
 	trees, err := t.allHostTrees()
 	if err != nil {
@@ -2037,6 +2152,10 @@ func (t *Traffic) stageDeleteHostsExact(hosts []string, archiveID, taskID int64)
 		unique = append(unique, host)
 	}
 
+	if err := t.checkCrawlHostArchiveLocked(unique); err != nil {
+		return abort(err)
+	}
+
 	// Exact hosts are known up front, so their directories are derived directly
 	// rather than looked up: a host whose index rows are already gone can still
 	// own an orphaned directory that this deletion should take with it.
@@ -2185,6 +2304,9 @@ func (t *Traffic) hostsHaveNoExchanges(hosts []string) (bool, error) {
 }
 
 func (t *Traffic) deleteArchivedHosts(hosts []string) error {
+	if err := t.checkCrawlHostArchiveLocked(hosts); err != nil {
+		return err
+	}
 	tx, err := t.db.Begin()
 	if err != nil {
 		return err
@@ -2488,6 +2610,10 @@ func (t *Traffic) legacyBlobRefs(refs map[string]struct{}) error {
 // substring. Default page size is intentionally small (3) to keep tool results
 // lightweight and capped at 10; page is 0-based (page*limit offset).
 func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
+	return t.queryScoped(nil, host, contains, bodyContains, page, limit)
+}
+
+func (t *Traffic) queryScoped(scope *crawlOwnership, host, contains, bodyContains string, page, limit int) ([]ExchangeMeta, error) {
 	if limit <= 0 {
 		limit = 3
 	}
@@ -2499,6 +2625,11 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 	}
 	q := `SELECT id,ts,host,method,url_template,url,status,content_type,resp_len,path FROM exchanges WHERE 1=1`
 	args := []any{}
+	if scope != nil {
+		predicate, scopeArgs := crawlReadFilter(scope)
+		q += ` AND ` + predicate
+		args = append(args, scopeArgs...)
+	}
 	if host != "" {
 		hostName, port, err := normalizeSearchHost(host)
 		if err != nil {
@@ -2545,7 +2676,7 @@ func (t *Traffic) query(host, contains, bodyContains string, page, limit int) ([
 		q += ` AND ` + cond
 		args = append(args, arg)
 	}
-	q += ` ORDER BY ts DESC LIMIT ? OFFSET ?`
+	q += ` ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?`
 	args = append(args, limit, page*limit)
 	rows, err := t.db.Query(q, args...)
 	if err != nil {
@@ -2602,6 +2733,20 @@ func normalizeSearchHost(raw string) (host, port string, err error) {
 // Tools exposes traffic lookup to work agents so they query already-captured
 // traffic instead of re-curling the same resource (token + dedup win).
 func (t *Traffic) Tools() []actool.CoreTool {
+	return t.toolsForScope(nil)
+}
+
+func (t *Traffic) toolsForScope(scope *crawlOwnership) []actool.CoreTool {
+	return t.toolsForScopeResolver(scope, nil)
+}
+
+func (t *Traffic) toolsForScopeResolver(fixed *crawlOwnership, resolve func(context.Context) (*crawlOwnership, error)) []actool.CoreTool {
+	resolveScope := func(ctx context.Context) (*crawlOwnership, error) {
+		if resolve != nil {
+			return resolve(ctx)
+		}
+		return fixed, nil
+	}
 	allow := func(context.Context, json.RawMessage, permission.Context) permission.Decision {
 		return permission.Allowed()
 	}
@@ -2623,7 +2768,11 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			scope, err := resolveScope(ctx)
+			if err != nil {
+				return actool.Errorf(errCrawlReadDenied.Error()), nil
+			}
 			var a struct {
 				Host, Contains string
 				BodyContains   string `json:"body_contains"`
@@ -2634,7 +2783,7 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			if strings.TrimSpace(a.Host) == "" {
 				return actool.Errorf("host is a required parameter: specify a bare host, host:port, or full URL to avoid a full-database scan."), nil
 			}
-			rows, err := t.query(a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
+			rows, err := t.queryScoped(scope, a.Host, a.Contains, a.BodyContains, a.Page, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
 			}
@@ -2668,9 +2817,20 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			scope, err := resolveScope(ctx)
+			if err != nil {
+				return actool.Errorf(errCrawlReadDenied.Error()), nil
+			}
 			var a struct{ ID string }
 			_ = json.Unmarshal(in, &a)
+			if scope != nil {
+				t.wmu.Lock()
+				defer t.wmu.Unlock()
+				if err := t.checkCrawlRead(scope, a.ID, false); err != nil {
+					return actool.Errorf(errCrawlReadDenied.Error()), nil
+				}
+			}
 			req, resp, err := t.Get(a.ID)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil
@@ -2701,7 +2861,11 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			scope, err := resolveScope(ctx)
+			if err != nil {
+				return actool.Errorf(errCrawlReadDenied.Error()), nil
+			}
 			var a struct {
 				Hash   string
 				Offset int64
@@ -2710,6 +2874,13 @@ func (t *Traffic) Tools() []actool.CoreTool {
 			_ = json.Unmarshal(in, &a)
 			if a.Length <= 0 || a.Length > maxBlobRead {
 				a.Length = maxBlobRead
+			}
+			if scope != nil {
+				t.wmu.Lock()
+				defer t.wmu.Unlock()
+				if err := t.checkCrawlRead(scope, a.Hash, true); err != nil {
+					return actool.Errorf(errCrawlReadDenied.Error()), nil
+				}
 			}
 			data, total, err := t.BlobRange(a.Hash, a.Offset, a.Length)
 			if err != nil {
@@ -2741,7 +2912,11 @@ func (t *Traffic) Tools() []actool.CoreTool {
 		},
 		ReadOnly:    ro,
 		Permissions: allow,
-		Run: func(_ context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+		Run: func(ctx context.Context, in json.RawMessage, _ *actool.ToolContext) (actool.Result, error) {
+			scope, err := resolveScope(ctx)
+			if err != nil {
+				return actool.Errorf(errCrawlReadDenied.Error()), nil
+			}
 			var a struct {
 				ID        string
 				Direction string
@@ -2762,6 +2937,13 @@ func (t *Traffic) Tools() []actool.CoreTool {
 				a.Offset = 0
 			}
 			a.Direction = strings.ToLower(strings.TrimSpace(a.Direction))
+			if scope != nil {
+				t.wmu.Lock()
+				defer t.wmu.Unlock()
+				if err := t.checkCrawlRead(scope, a.ID, false); err != nil {
+					return actool.Errorf(errCrawlReadDenied.Error()), nil
+				}
+			}
 			msgs, total, err := t.StreamMessagesByDirection(a.ID, a.Direction, a.Offset, a.Limit)
 			if err != nil {
 				return actool.Errorf(err.Error()), nil

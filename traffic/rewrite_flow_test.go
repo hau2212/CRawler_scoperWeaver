@@ -1031,46 +1031,94 @@ func TestRewriteDeleteHostTakesTrace(t *testing.T) {
 
 // An exchange id can repeat. Each of the three INSERT OR REPLACE paths clears
 // the trace left under the id first, so the new exchange is never flagged.
-func TestRewriteIDCollisionClearsTrace(t *testing.T) {
-	paths := map[string]func(tr *Traffic){
-		"record": func(tr *Traffic) { tr.record(newFlow("c.example", "GET", "/", nil, nil)) },
-		"RecordExternal": func(tr *Traffic) {
-			if err := tr.RecordExternal(ExternalExchange{Method: "GET", URL: "http://c.example/", Status: 200}); err != nil {
+func TestRewriteUniqueIDPreservesTrace(t *testing.T) {
+	paths := map[string]func(*testing.T, *Traffic){
+		"record": func(t *testing.T, tr *Traffic) {
+			tr.record(newFlow("c.example", "GET", "/", nil, nil))
+		},
+		"RecordExternal": func(t *testing.T, tr *Traffic) {
+			if err := tr.RecordExternal(ExternalExchange{
+				Method: "GET",
+				URL:    "http://c.example/",
+				Status: 200,
+			}); err != nil {
 				t.Fatal(err)
 			}
 		},
-		"recordStreamStart": func(tr *Traffic) {
+		"recordStreamStart": func(t *testing.T, tr *Traffic) {
 			u, _ := url.Parse("https://c.example/ws")
-			f := &mproxy.Flow{Request: &mproxy.Request{Method: "GET", URL: u, Proto: "HTTP/1.1", Header: http.Header{}}, WebScoket: &mproxy.WebSocketData{}}
+			f := &mproxy.Flow{
+				Request: &mproxy.Request{
+					Method: "GET",
+					URL:    u,
+					Proto:  "HTTP/1.1",
+					Header: http.Header{},
+				},
+				WebScoket: &mproxy.WebSocketData{},
+			}
 			tr.proxy.Addons[0].(*sink).WebSocketStart(f)
 		},
 	}
+
 	for name, write := range paths {
-		tr, _ := openTraffic(t)
-		var id string
-		for attempt := 0; ; attempt++ {
-			id = fmt.Sprintf("%d-%04d", time.Now().Unix(), (tr.seq.Load()+1)%10000)
-			if _, err := tr.DB().Exec(`INSERT INTO exchange_rewrites(exchange_id,seq,phase,rule_id,outcome) VALUES(?,0,'request',1,'applied')`, id); err != nil {
+		t.Run(name, func(t *testing.T) {
+			tr, _ := openTraffic(t)
+
+			latestID := func() string {
+				t.Helper()
+				var id string
+				if err := tr.DB().QueryRow(
+					`SELECT id FROM exchanges ORDER BY rowid DESC LIMIT 1`,
+				).Scan(&id); err != nil {
+					t.Fatal(err)
+				}
+				return id
+			}
+
+			// Record the original exchange.
+			write(t, tr)
+			oldID := latestID()
+
+			// Attach a rewrite trace to the original exchange.
+			if _, err := tr.DB().Exec(
+				`INSERT INTO exchange_rewrites
+                (exchange_id,seq,phase,rule_id,outcome)
+                VALUES(?,0,'request',1,'applied')`,
+				oldID,
+			); err != nil {
 				t.Fatal(err)
 			}
-			write(tr)
-			var got string
-			if err := tr.DB().QueryRow(`SELECT id FROM exchanges ORDER BY rowid DESC LIMIT 1`).Scan(&got); err != nil {
+
+			// Record another exchange through the same capture path.
+			write(t, tr)
+			newID := latestID()
+
+			if oldID == newID {
+				t.Fatal("traffic ID reused")
+			}
+
+			var count int
+			if err := tr.DB().QueryRow(
+				`SELECT COUNT(*) FROM exchanges WHERE id IN (?,?)`,
+				oldID, newID,
+			).Scan(&count); err != nil {
 				t.Fatal(err)
 			}
-			if got == id {
-				break
+
+			if count != 2 {
+				t.Fatal("original exchange was not preserved")
 			}
-			if attempt == 5 {
-				t.Fatalf("%s: could not land on the planted id", name)
+
+			if ok, ids, err := tr.RewriteInfo(oldID); err != nil || !ok || len(ids) != 1 || ids[0] != 1 {
+				t.Fatal("original rewrite trace was not preserved", ids, err)
 			}
-			if _, err := tr.DB().Exec(`DELETE FROM exchange_rewrites`); err != nil {
-				t.Fatal(err)
+
+			if ok, _, err := tr.RewriteInfo(newID); err != nil || ok {
+				t.Fatal("new exchange inherited an old rewrite trace")
 			}
-		}
-		if ok, _, err := tr.RewriteInfo(id); err != nil || ok {
-			t.Fatalf("%s: the new exchange inherited the old trace", name)
-		}
+
+			t.Log("PASS: unique IDs and original rewrite trace preserved")
+		})
 	}
 }
 
@@ -1172,7 +1220,7 @@ func TestRewriteBodySkipReasons(t *testing.T) {
 // with the trace of both phases, and the events.
 func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 	var got received
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		got.add(r.URL.RequestURI() + " X-Client=" + r.Header.Get("X-Client"))
 		w.Header().Set("Content-Type", "text/event-stream")
 		w.Header().Set("X-Target", "t")
@@ -1246,7 +1294,7 @@ func TestRewriteSSEHeadersAndStatus(t *testing.T) {
 func TestRewriteWebSocketTracedNotRewritten(t *testing.T) {
 	var gotRule atomic.Value
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := newVerifiedTLSTestServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotRule.Store(r.Header.Get("X-Rule"))
 		c, err := up.Upgrade(w, r, nil)
 		if err != nil {

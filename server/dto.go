@@ -160,30 +160,44 @@ func completedRFC(unix int64) string {
 
 // ---- TrafficExchange (frontend "TrafficExchange") ---- ts as RFC3339.
 type TrafficExchangeDTO struct {
-	ID          string `json:"id"`
-	TS          string `json:"ts"`
-	Host        string `json:"host"`
-	Method      string `json:"method"`
-	URL         string `json:"url"`
-	Status      int    `json:"status"`
-	ContentType string `json:"content_type"`
-	RespLen     int    `json:"resp_len"`
-	Rewritten   bool   `json:"rewritten"`
+	CrawlProjectID    string `json:"crawl_project_id,omitempty"`
+	CrawlTaskID       string `json:"crawl_task_id,omitempty"`
+	CrawlSessionID    string `json:"crawl_session_id,omitempty"`
+	CrawlAccountTag   string `json:"crawl_account_tag,omitempty"`
+	CrawlRoleTag      string `json:"crawl_role_tag,omitempty"`
+	CrawlProxyPort    int    `json:"crawl_proxy_port,omitempty"`
+	CrawlTargetOrigin string `json:"crawl_target_origin,omitempty"`
+	ID                string `json:"id"`
+	TS                string `json:"ts"`
+	Host              string `json:"host"`
+	Method            string `json:"method"`
+	URL               string `json:"url"`
+	Status            int    `json:"status"`
+	ContentType       string `json:"content_type"`
+	RespLen           int    `json:"resp_len"`
+	Rewritten         bool   `json:"rewritten"`
 }
 
 func trafficDTOs(ex []traffic.ExchangeMeta) []TrafficExchangeDTO {
 	out := make([]TrafficExchangeDTO, 0, len(ex))
 	for _, e := range ex {
 		out = append(out, TrafficExchangeDTO{
-			ID:          e.ID,
-			TS:          rfc3339(time.Unix(e.TS, 0)),
-			Host:        e.Host,
-			Method:      e.Method,
-			URL:         e.URL,
-			Status:      e.Status,
-			ContentType: e.ContentType,
-			RespLen:     e.RespLen,
-			Rewritten:   e.Rewritten,
+			CrawlProjectID:    e.CrawlProjectID,
+			CrawlTaskID:       e.CrawlTaskID,
+			CrawlSessionID:    e.CrawlSessionID,
+			CrawlAccountTag:   e.CrawlAccountTag,
+			CrawlRoleTag:      e.CrawlRoleTag,
+			CrawlProxyPort:    e.CrawlProxyPort,
+			CrawlTargetOrigin: e.CrawlTargetOrigin,
+			ID:                e.ID,
+			TS:                rfc3339(time.Unix(e.TS, 0)),
+			Host:              e.Host,
+			Method:            e.Method,
+			URL:               e.URL,
+			Status:            e.Status,
+			ContentType:       e.ContentType,
+			RespLen:           e.RespLen,
+			Rewritten:         e.Rewritten,
 		})
 	}
 	return out

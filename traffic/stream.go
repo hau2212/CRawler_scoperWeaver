@@ -298,8 +298,14 @@ func streamDisplayURL(reqMethod string, reqURL *url.URL, kind string) (method, d
 // is the request the client sent and rs (SSE only) the status and headers the
 // target sent, whatever the rules changed.
 func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string, lines []rewrite.TraceLine) (string, error) {
+	if err := rq.crawlOwner.validate(rq.url); err != nil {
+		return "", err
+	}
 	now := time.Now()
-	id := t.newExchangeID(now)
+	id, err := t.newExchangeID(now)
+	if err != nil {
+		return "", err
+	}
 	method, display, tmpl, host, target := rq.method, "", "", "", ""
 	if rq.url != nil {
 		method, display, tmpl = streamDisplayURL(rq.method, rq.url, kind)
@@ -326,21 +332,19 @@ func (t *Traffic) recordStreamStart(rq requestView, rs responseView, kind string
 		return "", &recordError{"beginning transaction", err}
 	}
 	defer tx.Rollback() //nolint:errcheck // no-op once committed
-	// An id can repeat (seconds plus a rolling counter); the trace of the
-	// exchange it replaces must not stay attached to this one.
-	if _, err := tx.Exec(`DELETE FROM exchange_rewrites WHERE exchange_id=?`, id); err != nil {
-		return "", &recordError{"clearing rewrite trace", err}
-	}
-	res, err := tx.Exec(`INSERT OR REPLACE INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
+	res, err := tx.Exec(`INSERT INTO exchanges(id,ts,host,method,url_template,url,status,content_type,req_len,resp_len,path)
 VALUES(?,?,?,?,?,?,?,?,?,?,'')`, id, now.Unix(), host, method, tmpl, display, status, ct, len(rq.body), 0)
 	if err != nil {
 		return "", &recordError{"writing index", err}
+	}
+	if err := persistCrawlOwnership(tx, id, rq.crawlOwner); err != nil {
+		return "", &recordError{"writing crawl ownership", err}
 	}
 	rowid, err := res.LastInsertId()
 	if err != nil {
 		return "", &recordError{"fetching rowid", err}
 	}
-	if _, err := tx.Exec(`INSERT OR REPLACE INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
+	if _, err := tx.Exec(`INSERT INTO exchange_bodies(id,req_head,req_body,req_blob,resp_head,resp_body,resp_blob)
 VALUES(?,?,?,?,?,NULL,NULL)`, id, reqHead, reqB.inline, nullIfEmpty(reqB.hash), respHead); err != nil {
 		return "", &recordError{"writing body", err}
 	}
