@@ -28,8 +28,62 @@ try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 $env:WSL_UTF8 = '1'
 try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
 
+# ------------------------------------------------------------------ console font
+# Windows PowerShell 5.1 windows often use "Lucida Console", which has no glyphs for
+# Vietnamese letters such as ặ ể ườ ộ: the menu showed blanks in their place. Switch
+# this console window (only) to Consolas, which has them. Windows Terminal draws its
+# own font, and a redirected output has no window: both are left alone.
+function Set-VietnameseConsoleFont {
+    if ($env:WT_SESSION) { return }
+    try { if ([Console]::IsOutputRedirected) { return } } catch { return }
+    try {
+        if (-not ('ArtexConsoleFont' -as [type])) {
+            Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class ArtexConsoleFont {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    public struct FontInfoEx {
+        public uint cbSize; public uint nFont; public short X; public short Y;
+        public int FontFamily; public int FontWeight;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr GetStdHandle(int handle);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool GetCurrentConsoleFontEx(IntPtr h, bool max, ref FontInfoEx info);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetCurrentConsoleFontEx(IntPtr h, bool max, ref FontInfoEx info);
+    public static string Ensure(string face, string goodFaces) {
+        IntPtr h = GetStdHandle(-11);
+        FontInfoEx f = new FontInfoEx();
+        f.cbSize = (uint)Marshal.SizeOf(f);
+        if (!GetCurrentConsoleFontEx(h, false, ref f)) return "no-console";
+        foreach (string g in goodFaces.Split('|')) { if (f.FaceName == g) return "kept " + f.FaceName; }
+        string old = f.FaceName;
+        f.nFont = 0; f.X = 0; f.Y = (short)(f.Y < 16 ? 16 : f.Y);
+        f.FontFamily = 54; f.FontWeight = 400; f.FaceName = face;
+        return SetCurrentConsoleFontEx(h, false, ref f) ? "set " + face + " (was " + old + ")" : "set-failed";
+    }
+}
+'@
+        }
+        $Script:FontResult = [ArtexConsoleFont]::Ensure('Consolas', 'Consolas|Cascadia Mono|Cascadia Code|Courier New')
+    } catch { $Script:FontResult = 'error: ' + $_.Exception.Message }
+    # A wider window keeps the two-column menu on one screen.
+    try {
+        $ui = $Host.UI.RawUI
+        if ($ui.WindowSize.Width -lt 100 -and $ui.MaxPhysicalWindowSize.Width -ge 100) {
+            if ($ui.BufferSize.Width -lt 100) { $ui.BufferSize = New-Object Management.Automation.Host.Size(100, [Math]::Max($ui.BufferSize.Height, 3000)) }
+            $ui.WindowSize = New-Object Management.Automation.Host.Size(100, [Math]::Min([Math]::Max($ui.WindowSize.Height, 40), $ui.MaxPhysicalWindowSize.Height))
+        }
+    } catch { }
+}
+$Script:FontResult = ''
+Set-VietnameseConsoleFont
+
 # ------------------------------------------------------------------ constants
-$Script:ToolkitVersion = '1.0.0'
+$Script:ToolkitVersion = '1.1.0'
 $Script:RepoUrl        = 'https://github.com/hau2212/CRawler_scoperWeaver.git'
 $Script:RepoZip        = 'https://codeload.github.com/hau2212/CRawler_scoperWeaver/zip/refs/heads/{0}'
 $Script:DefaultBranch  = 'artex-final-demo'
@@ -1153,6 +1207,29 @@ function Invoke-PurgeSessions {
 }
 
 # ------------------------------------------------------------------ menu
+# Next crawl step from the operator's real state (projects, proxies, registrations).
+function Get-CrawlHint {
+    try {
+        $pl = [string]((Invoke-Operator @('project-list', '--json') -Capture) -join '')
+        if (-not $pl -or $pl -eq '{}') { return 'chưa có project: chọn 6 để tạo (vd. PRJ-001 cho Juice Shop).' }
+        $st = [string]((Invoke-Operator @('status', '--json') -Capture) -join '')
+        # -InputObject + assignment: PS 5.1 would otherwise wrap the JSON array once more.
+        $rows = @(); if ($st) { $parsed = ConvertFrom-Json -InputObject $st; $rows = @($parsed) }
+        $last = if ($rows.Count) { $rows[$rows.Count - 1] } else { $null }
+        if (-not $last -or -not $last.manager_running -or @($last.sessions | Where-Object { -not $_.proxy_alive }).Count) {
+            return 'chưa có proxy đang chạy: chọn 7 để tạo proxy cho tài khoản test.'
+        }
+        if (@($last.sessions | Where-Object { -not $_.registered }).Count) {
+            return 'proxy đang chạy nhưng chưa register: chọn 8 (register + xuất manifest).'
+        }
+        $man = Get-ChildItem (Join-Path (Get-Ws) 'manifests') -Filter "*_$($last.sessions[0].session_id).json" -ErrorAction SilentlyContinue | Select-Object -First 1
+        if (-not $man) { return 'đã register: chọn 8 để xuất file manifest (Enter = batch mới nhất).' }
+        return "sẵn sàng: chọn 9, tạo task API Crawling trên web và upload $($man.Name)"
+    } catch {
+        return '6 project -> 7 proxy -> 8 register -> 9 tạo task scan.'
+    }
+}
+
 function Show-Header {
     Clear-Host
     $cfg = Get-Config
@@ -1162,34 +1239,71 @@ function Show-Header {
     $repoOk = [bool]($cfg.WorkspaceRoot -and (Test-Path (Join-Path (Get-RepoDir) 'windows\compose.windows.yml')))
     $svc = @(); if ($engine -and $repoOk) { $svc = Get-RunningServices }
     $mark = { param($b) if ($b) { 'OK ' } else { '-- ' } }
-    Write-Host '=====================================================================' -ForegroundColor Cyan
+    $line = '=' * 93
+    Write-Host $line -ForegroundColor Cyan
     Write-Host ("  ARTEX V7 WINDOWS TOOLKIT {0}   (nhánh {1})" -f $Script:ToolkitVersion, $cfg.Branch) -ForegroundColor Cyan
-    Write-Host '=====================================================================' -ForegroundColor Cyan
+    Write-Host $line -ForegroundColor Cyan
     Write-Host ("  Workspace : {0}" -f $(if ($cfg.WorkspaceRoot) { $cfg.WorkspaceRoot } else { '(chưa có - chọn 1)' }))
-    Write-Host ("  Git {0}  Docker {1}  Engine {2}  Repo {3}" -f (& $mark (Get-GitExe)), (& $mark $docker), (& $mark $engine), (& $mark $repoOk))
-    Write-Host ("  ARTEX {0}  Operator {1}  Postgres {2}  JuiceShop {3}" -f (& $mark ($svc -contains 'artex')), (& $mark ($svc -contains 'operator')), (& $mark ($svc -contains 'postgres')), (& $mark (Test-PortListening 5000)))
+    Write-Host ("  Máy    : Git {0}  Docker {1}  Engine {2}  Repo {3}" -f (& $mark (Get-GitExe)), (& $mark $docker), (& $mark $engine), (& $mark $repoOk))
+    Write-Host ("  Dịch vụ: ARTEX {0}  Operator {1}  Postgres {2}  JuiceShop {3}" -f (& $mark ($svc -contains 'artex')), (& $mark ($svc -contains 'operator')), (& $mark ($svc -contains 'postgres')), (& $mark (Test-PortListening 5000)))
+    if ($Script:LogFile) { Write-Host ("  Audit log: {0}" -f $Script:LogFile) -ForegroundColor DarkGray }
     if ($cfg.Phase -like 'after-*-reboot') { Write-Host '  * Đang chờ tiếp tục cài đặt sau khởi động lại: chọn 1.' -ForegroundColor Yellow }
-    if ($Script:LogFile) { Write-Host ("  Audit log : {0}" -f $Script:LogFile) -ForegroundColor DarkGray }
-    Write-Host '---------------------------------------------------------------------'
     $installed = $engine -and $repoOk
-    $running = $svc -contains 'artex'
+    $running = ($svc -contains 'artex') -and ($svc -contains 'operator')
     $hint = if (-not $installed) { 'Máy chưa cài: chọn 1 để cài tự động toàn bộ.' }
             elseif (-not $running) { 'Đã cài nhưng ARTEX đang tắt: chọn 3 để khởi động.' }
-            else { 'ARTEX đang chạy: 6 project -> 7 proxy -> 8 register -> 9 tạo task scan.' }
-    Write-Host "  Gợi ý: $hint" -ForegroundColor Green
-    Write-Host '---------------------------------------------------------------------'
+            else { Get-CrawlHint }
+    Write-Host ('-' * 93)
+    Write-Host "  BƯỚC TIẾP THEO: $hint" -ForegroundColor Green
+    Write-Host ('-' * 93)
 }
 
 function Show-Menu {
-    Write-Host '  [Cài đặt]   1) Cài tự động toàn bộ (máy mới / tiếp tục cài)   2) Kiểm tra môi trường'
-    Write-Host '  [Chạy]      3) Khởi động ARTEX   4) Dừng ARTEX   5) Mở web + setup token'
-    Write-Host '  [Crawl]     6) Project (phạm vi)   7) Tạo proxy (proxy manager)   8) Register session'
-    Write-Host '              9) Hướng dẫn tạo task scan   10) Trạng thái proxy/session'
-    Write-Host '              17) Proxy manager gốc (tương tác, cửa sổ riêng)   18) Dừng tất cả proxy'
-    Write-Host '  [Bảo trì]   11) Logs   12) Cập nhật code + build lại   13) Sao lưu   14) Đổi vị trí workspace'
-    Write-Host '              16) Xoá toàn bộ session/proxy đã tạo'
-    Write-Host '  [Gỡ bỏ]     15) Gỡ cài đặt / trả máy về ban đầu'
-    Write-Host '              0) Thoát'
+    # Two columns, one item per line. A line starting with '#' is a group title.
+    $left = @(
+        '#CÀI ĐẶT',
+        ' 1|Cài tự động toàn bộ / tiếp tục cài',
+        ' 2|Kiểm tra môi trường',
+        '#CHẠY ARTEX',
+        ' 3|Khởi động ARTEX',
+        ' 4|Dừng ARTEX (giữ dữ liệu)',
+        ' 5|Mở web + xem setup token',
+        '#BẢO TRÌ',
+        '11|Xem logs',
+        '12|Cập nhật code + build lại',
+        '13|Sao lưu',
+        '14|Đổi vị trí workspace'
+    )
+    $right = @(
+        '#CRAWL (làm theo thứ tự 6 > 7 > 8 > 9)',
+        ' 6|Project: phạm vi được phép',
+        ' 7|Tạo proxy cho tài khoản test',
+        ' 8|Register + xuất file manifest',
+        ' 9|Hướng dẫn tạo task trên web',
+        '10|Trạng thái proxy / session',
+        '17|Proxy manager gốc (cửa sổ riêng)',
+        '18|Dừng tất cả proxy',
+        '#GỠ BỎ',
+        '16|Xoá mọi session/proxy đã tạo',
+        '15|Gỡ cài đặt / trả máy về ban đầu',
+        ' 0|Thoát'
+    )
+    $rows = [Math]::Max($left.Count, $right.Count)
+    for ($i = 0; $i -lt $rows; $i++) {
+        foreach ($side in 0, 1) {
+            $item = if ($side -eq 0) { if ($i -lt $left.Count) { $left[$i] } else { '' } } else { if ($i -lt $right.Count) { $right[$i] } else { '' } }
+            $nl = ($side -eq 1)
+            if (-not $item) { Write-Host (' ' * 46) -NoNewline:(-not $nl); continue }
+            if ($item.StartsWith('#')) {
+                Write-Host ('  ' + $item.Substring(1)).PadRight(46) -ForegroundColor Cyan -NoNewline:(-not $nl)
+            } else {
+                $no, $text = $item.Split('|', 2)
+                Write-Host ('  ' + $no + ') ') -ForegroundColor Yellow -NoNewline
+                Write-Host $text.PadRight(40) -NoNewline:(-not $nl)
+            }
+        }
+    }
+    Write-Host '---------------------------------------------------------------------------------------------'
 }
 
 function Invoke-MenuAction {
@@ -1225,6 +1339,7 @@ $cfg0 = Get-Config
 if ($Workspace -and -not $cfg0.WorkspaceRoot) { $cfg0.WorkspaceRoot = $Workspace.TrimEnd('\') }
 if ($cfg0.WorkspaceRoot) { Initialize-Log (Join-Path $cfg0.WorkspaceRoot 'logs') } else { Initialize-Log (Join-Path $Script:ConfigDir 'logs') }
 Write-Log 'INFO' ("==== toolkit {0} start user={1} action='{2}' resume={3} ====" -f $Script:ToolkitVersion, $env:USERNAME, $Action, [bool]$Resume)
+if ($Script:FontResult) { Write-Log 'INFO' "console font: $($Script:FontResult)" }
 Update-PathEnv
 
 if ($Resume -or $Action) {
