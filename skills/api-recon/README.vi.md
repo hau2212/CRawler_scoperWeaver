@@ -56,11 +56,11 @@ MAX_ACTIONS = 600
 - `skip`: không sửa/xoá gì (môi trường thật).
 
 Với role thấp hơn, tạo task mới: đổi `ROLE`, `ROLE_RANK`, `ACCOUNT` và thêm dòng
-`REFERENCE = /app/data/crawl/jshop-01/admin/state.json`.
+`REFERENCE = /app/data/exec-home/crawl/jshop-01/admin/state.json`.
 
 ## Kết quả
 
-Kết quả nằm trên máy bạn tại `./data/crawl/<RUN_ID>/<ROLE>/` (thư mục gốc repo; trong container là `/app/data/crawl/...`), gồm:
+Kết quả nằm trong container tại `/app/data/exec-home/crawl/<RUN_ID>/<ROLE>/` (thư mục home của agent; agent không được ghi thẳng vào `/app/data`). Nếu `data/` được bind-mount thì trên máy bạn là `./data/exec-home/crawl/...`; nếu dùng volume (Windows) thì xem bằng `docker compose exec artex ls /app/data/exec-home/crawl`. Gồm:
 `api_list.txt`, `api_list.xlsx` (danh sách API kèm tham số, cả tham số ẩn), `summary.md` (có mục Ownership và các API trả 5xx), `failed_summary.md`, `failed_flows.jsonl`,
 `owned_resources.json`, `hidden_by_role.json` (chỉ có ở role thấp), và `req/` (request/response mẫu).
 
@@ -94,8 +94,7 @@ worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ man
 
 - Cấu hình (`TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT`, `RUN_ID`, `WRITE_POLICY`) lấy từ khối
   cấu hình trong mô tả task; mật khẩu lấy bằng tool `list_task_credentials`, không nằm trong mô tả.
-- Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), vì agent
-  không có quyền ghi thẳng vào `/app/data`.
+- Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), giống chế độ thường.
 - `CS managed` hỏi proxy gắn nhãn "bạn là ai" (account, role, target, chính sách ghi) — câu trả lời của
   proxy được tin hơn mô tả task.
 - Mọi lệnh trình duyệt đi qua `CS pw -- <lệnh>`, tức `playwright-cli -s="$ARTEX_CRAWL_SESSION"` kèm cấu

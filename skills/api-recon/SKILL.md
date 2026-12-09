@@ -63,7 +63,8 @@ records created by this run are ever edited or deleted.
 variables do not survive between commands):
 
 - `SKILL_DIR` = this skill's folder (normally `/app/skills/api-recon`; if not, `find / -path '*api-recon/scripts/crawlstate.py' 2>/dev/null | head -1`).
-- `OUT` = `/app/data/crawl/<RUN_ID>/<ROLE>` (inside `/app/data` so results persist on the host). Managed crawl: `<HOME>/crawl/<RUN_ID>/<ROLE>` (§1.1).
+- `HOME` = your home directory: run `echo $HOME` once (normally `/app/data/exec-home`). `/app/data` itself is not writable for you (ARTEX agent isolation).
+- `OUT` = `<HOME>/crawl/<RUN_ID>/<ROLE>`, e.g. `/app/data/exec-home/crawl/jshop-01/admin` (inside the data directory, so results persist on the host).
 - `SES` = `crawl-<ROLE>` (browser session name). Managed crawl: never chosen by you (§1.1).
 - `CS` = `python3 <OUT>/cs.py --out <OUT>`.
 - `PW` = `CS pw --session <SES> --` (runs `playwright-cli -s=<SES>` with the browser settings the image needs; calling `playwright-cli` directly opens Google Chrome, which is not installed). Managed crawl: `CS pw --` (§1.1).
@@ -83,9 +84,7 @@ the matching parts of §1–§2:
    description. The password is **not** in the description: get it with the
    `list_task_credentials` tool (the entry whose username is `ACCOUNT`). Never
    print it, never write it to a file.
-2. **Paths.** `/app/data` is not writable for you. Resolve your home once
-   (`echo $HOME`, normally `/app/data/exec-home`) and use
-   `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>` written out literally. `cp` the ledger there as usual.
+2. **Paths.** As in §1: `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>`, written out literally.
 3. **Preflight.** `mkdir -p <OUT> && cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py`, then
    `CS managed`. It asks the proxy who it is and prints
    `MANAGED session=… account=… role=… target=… write_policy=… write_allow=…`
@@ -397,7 +396,7 @@ controls of the logged-out pages for a short budget (default 25 actions):
 ## 10. Several roles (reference-first)
 
 - Run the highest-privilege role first (`ROLE_RANK=0`, no `REFERENCE`). Its `state.json` is the reference.
-- Then each lower role with `--reference /app/data/crawl/<RUN_ID>/<top_role>/state.json`. Its report lists views, controls and APIs the reference role had and this role did not see: candidates for BFLA testing. The same API appearing in several roles is expected; the ledger never merges across roles.
+- Then each lower role with `--reference <HOME>/crawl/<RUN_ID>/<top_role>/state.json`. Its report lists views, controls and APIs the reference role had and this role did not see: candidates for BFLA testing. The same API appearing in several roles is expected; the ledger never merges across roles.
 - One role at a time, with ScopeWeaver workers set to 1 for crawl tasks (parallel workers would share one browser and one account).
 - On a lab, reset the app between role runs if earlier runs changed shared data.
 
