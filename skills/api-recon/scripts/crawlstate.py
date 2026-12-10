@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.6, ScopeWeaver).
+"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.7, ScopeWeaver).
 
 The agent (LLM) makes every judgement call: how to fill a form, why a button is
 disabled, whether a flow needs data from another flow, whether the session is
@@ -19,6 +19,7 @@ Run `python3 crawlstate.py <command> --help` for each command.
 import argparse
 import difflib
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -30,7 +31,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "2.6"
+VERSION = "2.7"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -185,16 +186,37 @@ def url_tpl(url):
     return f"{path_template(path)}" + (f"?{qn}" if qn else "") + f
 
 
+DEFAULT_PORTS = ("80", "443")
+
+
+def _host_port(value):
+    """'Host:443' -> ('host', '443'); 'host' -> ('host', ''). Bracketed IPv6 kept whole."""
+    value = value.lower().strip()
+    if value.startswith("["):
+        h, _, rest = value.partition("]")
+        return h + "]", rest[1:] if rest.startswith(":") else ""
+    if value.count(":") == 1:
+        h, _, p = value.partition(":")
+        return h, p
+    return value, ""
+
+
 def host_in_scope(host, scope):
-    host = host.lower()
+    """True when the URL host[:port] is covered by a SCOPE entry. An entry without a
+    port covers every port; an entry with the scheme's default port (80/443) also
+    covers the URL that leaves the port out (https://h/ is in scope 'h:443')."""
+    hh, hp = _host_port(host)
     for s in scope:
         s = s.lower().strip()
         if not s:
             continue
-        if s.startswith("*."):
-            if host.endswith(s[1:]) or host == s[2:]:
-                return True
-        elif host == s or host.split(":")[0] == s:
+        sh, sp = _host_port(s)
+        if sh.startswith("*."):
+            if not (hh.endswith(sh[1:]) or hh == sh[2:]):
+                continue
+        elif hh != sh:
+            continue
+        if not sp or sp == hp or (not hp and sp in DEFAULT_PORTS):
             return True
     return False
 
@@ -2152,6 +2174,10 @@ def pw_env():
         os.makedirs(tmp, mode=0o700, exist_ok=True)
         os.chmod(tmp, 0o700)
         env["TMPDIR"] = tmp
+    # The tagging proxy re-signs HTTPS with its own CA, which the browser does not
+    # trust. Accepting it is safe: both proxies behind the browser verify the real
+    # target certificate (mitmdump ssl_insecure=false, ARTEX native proxy).
+    env["PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS"] = "true"
     if env.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") == "1":
         env.pop("PLAYWRIGHT_MCP_PROXY_SERVER", None)
         env.pop("PLAYWRIGHT_MCP_PROXY_BYPASS", None)
@@ -2175,7 +2201,9 @@ def managed_browser_config(env):
     path = os.path.join(tmp, PROXY_CONFIG_NAME)
     config = {"browser": {"browserName": "chromium", "launchOptions": {
         "headless": True, "proxy": {"server": env["ARTEX_CRAWL_PROXY"], "username": "artex-crawl",
-                                    "password": password, "bypass": "<-loopback>"}}}}
+                                    "password": password, "bypass": "<-loopback>"}},
+        # see pw_env: the tagging proxy's MITM CA is not in the browser's trust store
+        "contextOptions": {"ignoreHTTPSErrors": True}}}
     fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as f:
         json.dump(config, f)
@@ -2223,8 +2251,41 @@ def managed_identity(timeout=5):
         return None, f"{type(e).__name__}: {e}"
 
 
+MANAGED_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def managed_paths(ident):
+    """RUN_ID and OUT of a managed crawl. One ledger per registered proxy session:
+    every account (even two accounts of the same role, running in parallel) and every
+    re-run (a new proxy = a new session id) gets its own folder under the shared
+    executor HOME, while all intents of one task resume the same ledger."""
+    home = os.environ.get("HOME") or die("HOME is not set: stop and report")
+    project, session, role = (ident.get("project_id"), ident.get("session_id"), ident.get("role_tag"))
+    for name, value in (("project_id", project), ("session_id", session), ("role_tag", role)):
+        if not isinstance(value, str) or not MANAGED_ID_RE.fullmatch(value):
+            return None, None, f"proxy identity has no valid {name}"
+    run_id = f"{project}-{session}"
+    return run_id, os.path.join(home, "crawl", run_id, role), None
+
+
+def managed_peers(ident, own_out):
+    """Finished or running ledgers of other sessions of the same project (for --reference)."""
+    home = os.environ.get("HOME") or ""
+    peers = []
+    for state in sorted(glob.glob(os.path.join(home, "crawl", f"{ident.get('project_id')}-*", "*", "state.json"))):
+        if os.path.dirname(os.path.abspath(state)) == os.path.abspath(own_out):
+            continue
+        try:
+            with open(state) as f:
+                m = json.load(f).get("meta", {})
+        except (OSError, ValueError):
+            continue
+        peers.append((m.get("rank", "?"), m.get("role", "?"), m.get("phase", "?"), state))
+    return peers
+
+
 def cmd_managed(args):
-    """Managed-crawl preflight: proxy identity, browser session name, write policy."""
+    """Managed-crawl preflight: proxy identity, browser session name, write policy, paths."""
     ident, err = managed_identity()
     live = os.environ.get("ARTEX_CRAWL_SESSION")
     if ident is None:
@@ -2236,15 +2297,24 @@ def cmd_managed(args):
     if not live:
         print("ERROR ARTEX_CRAWL_PROXY is set but ARTEX_CRAWL_SESSION is not: stop and report")
         sys.exit(2)
+    run_id, out, perr = managed_paths(ident)
+    if perr:
+        print(f"ERROR {perr}: stop and report")
+        sys.exit(2)
     allow = ",".join(ident.get("write_allow") or [])
+    methods = ",".join(ident.get("allowed_methods") or []) or "?"
     auth = "required" if os.environ.get("ARTEX_CRAWL_PROXY_AUTH_REQUIRED") == "1" else "none"
     print(f"MANAGED session={live} proxy={os.environ['ARTEX_CRAWL_PROXY']} proxy_auth={auth} "
           f"account={ident.get('account_tag')} role={ident.get('role_tag')} "
           f"target={ident.get('target_url')} project={ident.get('project_id')} "
           f"write_policy={ident.get('write_policy', 'read_only')} "
-          f"write_allow={allow or '-'}")
-    state = os.path.join(os.path.abspath(args.out), "state.json")
-    print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)" if os.path.exists(state)
+          f"methods={methods} write_allow={allow or '-'}")
+    print(f"RUN_ID={run_id}")
+    print(f"OUT={out}")
+    for rank, role, phase, state in managed_peers(ident, out):
+        print(f"PEER rank={rank} role={role} phase={phase} state={state}")
+    print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)"
+          if os.path.exists(os.path.join(out, "state.json"))
           else "FRESH no state.json yet: run Setup (section 2)")
 
 

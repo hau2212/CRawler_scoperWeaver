@@ -17,7 +17,10 @@ import (
 
 const Header = "X-Artex-Crawl-Proof"
 const Window = 30 * time.Second
-const MaxBody = 1 << 20
+
+// MaxBody bounds a signed request body (uploads included). Keep equal to
+// MAX_BODY in crawler-poc/proxy/crawl_attestation.py.
+const MaxBody = 16 << 20
 const MaxNonces = 65536
 
 var identifier = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
@@ -52,9 +55,13 @@ func (r Request) valid() bool {
 			r.URI == "/" && len(r.Body) == 0
 	}
 
-	return r.Method == "GET" ||
-		r.Method == "HEAD" ||
-		r.Method == "POST"
+	// The proof only attributes a request; whether the method may be sent
+	// is decided by the project request policy (lab_full for writes).
+	switch r.Method {
+	case "GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS":
+		return true
+	}
+	return false
 }
 func message(session, stamp, nonce string, r Request) []byte {
 	sum := sha256.Sum256(r.Body)

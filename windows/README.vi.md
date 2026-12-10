@@ -1,6 +1,6 @@
 # ARTEX V7 Windows Toolkit
 
-Toolkit cài và vận hành **ARTEX V7 + skill `api-recon` v2.6 (UI crawler BFS/DFS)** trên
+Toolkit cài và vận hành **ARTEX V7 + skill `api-recon` v2.7 (UI crawler BFS/DFS)** trên
 một máy Windows 10/11 bất kỳ, kể cả máy vừa cài lại Windows.
 
 ## Mang sang máy khác
@@ -47,7 +47,7 @@ Lưu ý khi tải file từ Internet/Zalo/email:
 | 2 | Kiểm tra môi trường | Bảng OK / THIẾU / CẢNH BÁO kèm cách sửa (Windows, ảo hoá, RAM, ổ đĩa, Internet, Git, WSL2, Docker, Compose, repo, service, cổng 8787/8788). |
 | 3 / 4 | Khởi động / Dừng ARTEX | Dừng giữ nguyên dữ liệu. |
 | 5 | Mở web + setup token | `http://localhost:8787` |
-| 6 | Project (phạm vi) | Target origin + method + các đường dẫn POST được phép. Ngoài GET/HEAD, agent chỉ được gửi POST tới các đường dẫn liệt kê ở đây (thường là trang đăng nhập); bỏ trống = không POST, crawler không đăng nhập được. Với lab Juice Shop mặc định là `/rest/user/login`. |
+| 6 | Project (phạm vi) | Target origin + method + các đường dẫn POST được phép. Ngoài GET/HEAD, agent chỉ được gửi POST tới các đường dẫn liệt kê ở đây (thường là trang đăng nhập); bỏ trống = không POST, crawler không đăng nhập được. Với lab Juice Shop mặc định là `/rest/user/login`. Hỏi thêm **chính sách ghi**: `read_only` (mặc định) hoặc `lab_full` = cho mọi method (PUT/PATCH/DELETE...) trên mọi đường dẫn của target, chỉ cho lab reset được; toolkit tự đặt `ARTEX_CRAWL_LAB_WRITES=1` trong `repo\.env` và khởi động lại ARTEX + operator. |
 | 7 | **Tạo proxy** (proxy manager V7) | 1-2 tài khoản mỗi lần (1 batch); mỗi tài khoản 1 proxy (cổng 8081-8120) gắn tag + chữ ký proof; chạy nền. Câu hỏi giống hệt proxy manager bản Linux. |
 | 8 | **Register session** | Kiểm tra danh tính proxy, ghi session + khoá vào ARTEX, xuất `sessions.json` vào `workspace\manifests`. |
 | 9 | Hướng dẫn tạo task scan | Các bước trên web (Tasks -> New task -> **API Crawling** -> upload manifest -> mật khẩu test -> Create). |
@@ -143,4 +143,7 @@ và `register_sessions.py`; chỉ chỉnh dải cổng và đường dẫn regis
 | Cổng 8787/5000 bận | Dừng chương trình chiếm cổng (hoặc Juice Shop cũ) rồi chạy lại. |
 | `git clone` lỗi do antivirus | Chạy lại `1` và đồng ý thêm Defender exclusion cho workspace. |
 | Register báo proxy down | Chạy lại `7` (proxy chưa chạy hoặc đã dừng) rồi `8`. |
+| Crawl bị 403 `Request outside project policy: POST /...` | Project `read_only` chưa cho đường dẫn đó: thêm vào danh sách POST ở mục `6` (đường dẫn in sẵn trong thông báo), hoặc chuyển project sang `lab_full` nếu là lab. |
+| Project `lab_full` báo `needs ARTEX_CRAWL_LAB_WRITES=1` | Chọn lại `6` và đồng ý bật; hoặc thêm `ARTEX_CRAWL_LAB_WRITES=1` vào `repo\.env` rồi `3` (khởi động lại). |
+| Target HTTPS dùng CA tự ký (lab) | Đặt file PEM của CA vào `crawl-tls/ca.d/` trong volume dữ liệu ARTEX (`compose.crawling-v7.yml` dùng `SSL_CERT_DIR`, giữ nguyên CA hệ thống). |
 | Task báo "invalid crawl session" | Session chưa register / đã purge: làm lại `7` -> `8`, upload manifest mới. |

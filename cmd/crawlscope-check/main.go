@@ -45,6 +45,7 @@ func main() {
 		"allowed_origins":    policy.AllowedOrigins,
 		"allowed_methods":    policy.AllowedMethods,
 		"allowed_post_paths": policy.AllowedPostPaths,
+		"write_policy":       policy.WritePolicy,
 	}
 
 	if err := json.NewEncoder(os.Stdout).Encode(result); err != nil {

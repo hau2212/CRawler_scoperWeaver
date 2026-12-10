@@ -1,5 +1,4 @@
 import os
-import re
 import json
 import sys
 
@@ -39,13 +38,6 @@ TARGET_URL = config["target_url"]
 ACCOUNT_TAG = config["account_tag"]
 ROLE_TAG = config["role_tag"]
 
-def valid_lab_target(value):
-    # Explicit local lab origins only; exclude other services and HTTPS.
-    return isinstance(value, str) and re.fullmatch(
-        r"http://host\.docker\.internal:(5000|51[0-9]{2})/?", value
-    ) is not None
-
-
 if not valid_dynamic_target(TARGET_URL):
     raise ValueError("Invalid canonical HTTP/HTTPS target")
 
@@ -53,6 +45,14 @@ APPROVED_POLICY = validate_project_target(
     PROJECT_ID,
     TARGET_URL,
 )
+
+# read_only (default) or lab_full. The scope checker returns lab_full only when
+# ARTEX_CRAWL_LAB_WRITES=1 in the operator environment; check it here as well.
+WRITE_POLICY = APPROVED_POLICY.get("write_policy") or "read_only"
+if WRITE_POLICY not in ("read_only", "lab_full"):
+    raise ValueError("Unknown project write policy")
+if WRITE_POLICY == "lab_full" and os.environ.get("ARTEX_CRAWL_LAB_WRITES") != "1":
+    raise ValueError("lab_full write policy requires ARTEX_CRAWL_LAB_WRITES=1")
 
 target = urlsplit(TARGET_URL)
 
@@ -73,10 +73,13 @@ print(f"Project : {PROJECT_ID}")
 print(f"Target  : {TARGET_URL}")
 print(f"Account : {ACCOUNT_TAG}")
 print(f"Role    : {ROLE_TAG}")
+print(f"Writes  : {WRITE_POLICY}")
 print("=" * 50)
 
 
 import weakref
+
+MAX_REQUEST_BODY = 16 << 20  # crawl_attestation.MAX_BODY / crawlproof.MaxBody
 
 HTTPS_ENABLED = os.environ.get(
     "ARTEX_CRAWL_HTTPS_ENABLED"
@@ -148,7 +151,35 @@ IDENTITY = {
     "proxy_port": PROXY_PORT,
     "proxy_url": f"http://host.docker.internal:{PROXY_PORT}",
     "pid": os.getpid(),
+    # Read by the api-recon skill (crawlstate.py managed); holds no secret.
+    "write_policy": WRITE_POLICY,
+    "allowed_methods": list(APPROVED_POLICY.get("allowed_methods") or []),
+    "write_allow": list(APPROVED_POLICY.get("allowed_post_paths") or []),
 }
+
+
+def websocket_handshake_allowed(flow):
+    """A WebSocket handshake is relayed only on the managed HTTPS path, where the
+    ARTEX native proxy verifies it and go-mitmproxy relays the frames. Plain-HTTP
+    WebSocket has no relay there; clients such as socket.io fall back to polling."""
+    upgrade = flow.request.headers.get_all("Upgrade")
+    return (
+        len(upgrade) == 1
+        and upgrade[0].lower() == "websocket"
+        and flow.request.scheme == "https"
+        and flow.request.method == "GET"
+        and not flow.request.raw_content
+    )
+
+
+def normalize_body_framing(flow):
+    """The native verifier requires an exact Content-Length (no chunked or
+    streamed body). mitmproxy has already read the whole body, so re-frame it."""
+    body = flow.request.raw_content or b""
+    had_te = "transfer-encoding" in flow.request.headers
+    flow.request.headers.pop("transfer-encoding", None)
+    if body or had_te or "content-length" in flow.request.headers:
+        flow.request.headers["content-length"] = str(len(body))
 
 
 def http_connect_upstream(flow: http.HTTPFlow):
@@ -205,7 +236,10 @@ def request(flow: http.HTTPFlow):
     else:
         flow.request.headers.pop("Proxy-Authorization", None)
         client_ok = True
-    # Internal identity check. Never forward upstream.
+    # Internal identity check. Never forward upstream. Answered before proxy
+    # authentication on purpose: ARTEX's liveness check and the operator's
+    # registration read it without the credential. It holds no secret (tags,
+    # target, port, pid, write policy) and the proxy listens on loopback only.
     if flow.request.host.lower() == IDENTITY_HOST:
         if (
             flow.request.scheme == "http"
@@ -253,10 +287,36 @@ def request(flow: http.HTTPFlow):
         flow.request.method,
         flow.request.path,
     ):
+        # Name the request so the operator knows which path to approve.
+        detail = f"{flow.request.method} {path}"[:512]
         flow.response = http.Response.make(
-            403, b"Request outside project policy"
+            403,
+            f"Request outside project policy: {detail}".encode("ascii", "replace"),
+            {"Content-Type": "text/plain", "Cache-Control": "no-store"},
         )
+        print(f"[BLOCKED-POLICY] {detail} (write_policy={WRITE_POLICY})")
         return
+
+    if flow.request.headers.get("Upgrade") and not websocket_handshake_allowed(flow):
+        flow.response = http.Response.make(
+            403,
+            b"Upgrade not supported by the managed crawl chain "
+            b"(WebSocket works on HTTPS targets only)",
+            {"Content-Type": "text/plain", "Cache-Control": "no-store"},
+        )
+        print(f"[BLOCKED-UPGRADE] {flow.request.scheme} {path}")
+        return
+
+    if len(flow.request.raw_content or b"") > MAX_REQUEST_BODY:
+        flow.response = http.Response.make(
+            413,
+            b"Request body exceeds the managed crawl limit (16 MiB)",
+            {"Content-Type": "text/plain", "Cache-Control": "no-store"},
+        )
+        print(f"[BLOCKED-SIZE] {flow.request.method} {path}")
+        return
+
+    normalize_body_framing(flow)
 
     # Legacy mode must retain the original operation restrictions.
     if not (PROOF_ENABLED and AUTH_ENABLED):
@@ -286,7 +346,7 @@ def request(flow: http.HTTPFlow):
 
     if PROOF_ENABLED:
         try:
-            if flow.request.headers.get("Upgrade") or flow.request.trailers:
+            if flow.request.trailers:
                 raise ValueError("unsupported managed transport")
             body = flow.request.raw_content
             if body is None:

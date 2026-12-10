@@ -80,6 +80,7 @@ node_modules/
 /web/out-v7/
 /crawler-poc/logs/
 /crawler-poc/configs/sessions/
+/crawler-poc/configs/active_session.json
 /crawler-poc/configs/port-ledger/
 /crawler-poc/configs/tls/
 /crawler-poc/lab_v2/tls/

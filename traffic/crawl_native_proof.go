@@ -54,6 +54,23 @@ func stripCrawlHeader(h http.Header, name string) (string, int) {
 	return value, count
 }
 
+// crawlUpgradeAllowed admits a request without Upgrade, or a bodiless
+// WebSocket handshake (GET) on the managed HTTPS path, where go-mitmproxy
+// relays it after this hook (attacker.handleWSS). Plain-HTTP WebSocket and
+// any other upgrade stay rejected: the HTTP path has no relay for them.
+func crawlUpgradeAllowed(req *http.Request, scheme string) bool {
+	upgrade := req.Header.Values("Upgrade")
+	if len(upgrade) == 0 {
+		return true
+	}
+	return scheme == "https" &&
+		len(upgrade) == 1 &&
+		strings.EqualFold(upgrade[0], "websocket") &&
+		req.Method == http.MethodGet &&
+		req.ContentLength == 0 &&
+		len(req.TransferEncoding) == 0
+}
+
 // SetCrawlProofResolver must be called before Start. Nil keeps signed ingress
 // disabled. Unsigned legacy traffic stays unowned. One verifier per recorder.
 func (t *Traffic) SetCrawlProofResolver(resolve CrawlProofResolver) {
@@ -107,7 +124,7 @@ func (t *Traffic) authenticateCrawlTransport(_ http.ResponseWriter, req *http.Re
 		}
 		return true, nil
 	}
-	if n != 1 || t.crawlProofResolver == nil || t.upstream.Load() != nil || req.URL == nil || !req.URL.IsAbs() || req.URL.Scheme != scheme || req.URL.User != nil || req.URL.Opaque != "" || req.URL.Fragment != "" || req.Host != req.URL.Host || req.Method == http.MethodConnect || req.Header.Get("Upgrade") != "" || len(req.Trailer) != 0 || req.ContentLength > crawlproof.MaxBody {
+	if n != 1 || t.crawlProofResolver == nil || t.upstream.Load() != nil || req.URL == nil || !req.URL.IsAbs() || req.URL.Scheme != scheme || req.URL.User != nil || req.URL.Opaque != "" || req.URL.Fragment != "" || req.Host != req.URL.Host || req.Method == http.MethodConnect || !crawlUpgradeAllowed(req, scheme) || len(req.Trailer) != 0 || req.ContentLength > crawlproof.MaxBody {
 		return false, bad
 	}
 	// Reject streaming uploads before verification. Read the exact body bytes

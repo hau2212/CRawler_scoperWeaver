@@ -8,17 +8,13 @@ from crawl_key_store import read_key, write_key
 from project_policy import validate_project_target
 from target_validation import valid_dynamic_target
 
-REGISTRY = Path("/var/lib/artex-v7/crawl-sessions")
+REGISTRY = Path(os.environ.get(
+    "ARTEX_CRAWL_REGISTRY", "/var/lib/artex-v7/crawl-sessions"
+))
 
 IDENTIFIER = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
-
-def valid_lab_target(value):
-    # Explicit local lab origins only; exclude other services and HTTPS.
-    return isinstance(value, str) and re.fullmatch(
-        r"http://host\.docker\.internal:(5000|51[0-9]{2})/?", value
-    ) is not None
 
 
 def verify_proxy_identity(session):
@@ -166,10 +162,10 @@ def main():
 
     manifest = Path(sys.argv[1]).resolve(strict=True)
     # Only accept the operator-created batch under this manager runtime.
-    config_root = Path(
-        "/home/duykhuong/Artex_Crawling/"
-        "crawler-poc/configs/sessions"
-    ).resolve()
+    config_root = Path(os.environ.get(
+        "ARTEX_CRAWL_SESSIONS_DIR",
+        "/home/duykhuong/Artex_Crawling/crawler-poc/configs/sessions",
+    )).resolve()
     if manifest.name != "sessions.json" or manifest.parent.parent != config_root:
         raise ValueError("manifest outside managed session directory")
 

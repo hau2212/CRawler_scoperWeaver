@@ -1,4 +1,4 @@
-"""Pure protocol helper. Not yet wired into mitmproxy or runtime configs."""
+"""Pure protocol helper: signs managed crawl requests (tag_proxy_v4.py)."""
 import hashlib
 import hmac
 import re
@@ -7,7 +7,11 @@ import time
 from urllib.parse import urlsplit
 
 HEADER = "X-Artex-Crawl-Proof"
-MAX_BODY = 1 << 20
+# Keep equal to MaxBody in internal/crawlproof/proof.go.
+MAX_BODY = 16 << 20
+# Methods a proof may attribute. Whether a method may be SENT is decided by the
+# project request policy (read_only: GET/HEAD + approved POST; lab_full: all).
+PROOF_METHODS = ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 
 
 
@@ -80,7 +84,7 @@ def sign(key, session, method, origin, uri, body, *, timestamp=None, nonce=None)
     if not (1 <= len(uri) <= 4096 and uri.startswith("/") and not uri.startswith("//") and "#" not in uri and all(33 <= ord(c) <= 126 for c in uri)):
         raise ValueError("invalid request URI")
     if not (
-        method in ("GET", "HEAD", "POST")
+        method in PROOF_METHODS
         or (
             method == "CONNECT"
             and origin.startswith("https://")

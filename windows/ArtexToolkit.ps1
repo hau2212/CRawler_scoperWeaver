@@ -414,6 +414,29 @@ function Invoke-Operator {
     return (Invoke-Compose $base)
 }
 
+# Lab write policy (project write_policy=lab_full) needs ARTEX_CRAWL_LAB_WRITES=1
+# for both ARTEX and the operator; compose reads it from repo\.env.
+function Enable-LabWrites {
+    $envFile = Join-Path (Get-RepoDir) '.env'
+    if (-not (Test-Path -LiteralPath $envFile)) { Say 'Không thấy repo\.env: chạy mục 1 trước.' 'FAIL'; return $false }
+    $lines = @(Get-Content -LiteralPath $envFile -Encoding UTF8)
+    if ($lines -match '^ARTEX_CRAWL_LAB_WRITES=1\s*$') { return $true }
+    Say '  Bật lab_full cần đặt ARTEX_CRAWL_LAB_WRITES=1 và khởi động lại ARTEX + operator.' 'WARN'
+    Say '  Các proxy đang chạy (mục 7) sẽ dừng; tạo lại batch + register sau khi lưu project.' 'WARN'
+    if (-not (Confirm-Choice 'Tiếp tục?' $false)) { return $false }
+    $lines = @($lines | Where-Object { $_ -notmatch '^ARTEX_CRAWL_LAB_WRITES=' }) + 'ARTEX_CRAWL_LAB_WRITES=1'
+    # UTF-8 without BOM: a BOM would corrupt the first variable name for compose.
+    [IO.File]::WriteAllText($envFile, (($lines -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+    Write-Log 'INFO' 'ARTEX_CRAWL_LAB_WRITES=1 written to repo .env'
+    if ((Invoke-Compose @('up', '-d')) -ne 0) { Say 'docker compose up thất bại.' 'FAIL'; return $false }
+    for ($i = 0; $i -lt 30; $i++) {
+        if ((Get-RunningServices) -contains 'operator') { Start-Sleep -Seconds 3; return $true }
+        Start-Sleep -Seconds 2
+    }
+    Say 'Operator chưa chạy lại sau 60 giây.' 'FAIL'
+    return $false
+}
+
 function Assert-StackRunning {
     $svc = Get-RunningServices
     foreach ($s in @('artex', 'operator')) {
@@ -918,6 +941,14 @@ function Invoke-Projects {
                 if (-not $posts.Trim()) { Say '  Không có đường dẫn POST nào: agent sẽ KHÔNG đăng nhập được nếu form login dùng POST.' 'WARN' }
                 $a = @('project-add', '--id', $id, '--target', $target)
                 foreach ($p in ($posts -split ',')) { $p = $p.Trim(); if ($p) { $a += @('--post-path', $p) } }
+                Write-Host ''
+                Write-Host '  CHÍNH SÁCH GHI: read_only (mặc định) = chỉ GET/HEAD + các POST ở trên; PUT/PATCH/DELETE bị chặn.' -ForegroundColor Yellow
+                Write-Host '  lab_full = cho MỌI method trên MỌI đường dẫn của target (crawl đủ API ghi, BOLA/BFLA).' -ForegroundColor Yellow
+                Write-Host '  Chỉ dùng cho lab dựng riêng, reset được: crawler sẽ tạo/sửa/xoá dữ liệu thật trên target.' -ForegroundColor Yellow
+                if (Confirm-Choice 'Bật lab_full cho project này?' $false) {
+                    if (Enable-LabWrites) { $a += @('--write-policy', 'lab_full') }
+                    else { Say '  Giữ read_only.' 'WARN' }
+                }
                 if ((Invoke-Operator $a) -eq 0) { Say "Đã lưu project $id" 'OK' } else { Say 'Không lưu được project (xem lỗi phía trên).' 'FAIL' }
             }
             'r' {

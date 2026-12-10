@@ -79,8 +79,11 @@ exactly one account and role, outside this container; every browser request must
 go through it. In this mode the rules below replace the matching parts of §1–§2:
 
 1. **Who am I.** `python3 <SKILL_DIR>/scripts/crawlstate.py --out <HOME>/crawl managed`
-   asks the proxy and prints one line:
-   `MANAGED session=… proxy=… proxy_auth=required|none account=… role=… target=… project=… write_policy=… write_allow=…`.
+   asks the proxy and prints:
+   `MANAGED session=… proxy=… proxy_auth=required|none account=… role=… target=… project=… write_policy=… methods=… write_allow=…`,
+   then `RUN_ID=<project>-<proxy session>`, `OUT=<HOME>/crawl/<RUN_ID>/<role>`,
+   zero or more `PEER rank=… role=… phase=… state=…` lines (ledgers of other accounts of
+   the same project) and `FRESH` or `RESUME`.
    `ERROR …` (proxy unreachable, session or credential missing): stop and report;
    never crawl without the proxy.
 2. **Config.** If the description has a config block (`TARGET_URL`, `SCOPE`, `ROLE`,
@@ -89,12 +92,18 @@ go through it. In this mode the rules below replace the matching parts of §1–
    target: if they differ, stop and report. Without a config block (ARTEX 7 crawl
    tasks carry only free operator text), take the values from the proxy's line:
    `TARGET_URL` = `target` (keep a `/#/` start route if the description names one),
-   `SCOPE` = host:port of `target` (default port 80/443), `ROLE` = `role`,
-   `ACCOUNT` = `account`, `RUN_ID` = `project`, `ROLE_RANK` = `0` unless the
-   description says otherwise, `WRITE_POLICY` = `write_policy`, `ANON_SWEEP` = `no`.
+   `SCOPE` = the host of `target`, plus `:port` only when `target` names a
+   non-default port (`https://shop.example` → `shop.example`;
+   `http://host.docker.internal:5000` → `host.docker.internal:5000`), `ROLE` = `role`,
+   `ACCOUNT` = `account`, `RUN_ID` = the `RUN_ID=` line (never the bare project: two
+   accounts of one role and every re-run need their own ledger), `ROLE_RANK` = `0`
+   unless the description says otherwise, `WRITE_POLICY` = `write_policy`, `ANON_SWEEP` = `no`.
+   `REFERENCE`: if the description names a reference role (or this role's rank is
+   above 0), use the `state=` path of the `PEER` line with that role and `phase=done`;
+   none: run without `--reference` and say so in the report.
    The password is never in the description: get it with the `list_task_credentials`
    tool (the entry whose username is `ACCOUNT`). Never print it, never write it to a file.
-3. **Paths and preflight.** `OUT = <HOME>/crawl/<RUN_ID>/<ROLE>`, written out literally;
+3. **Paths and preflight.** `OUT` = the `OUT=` line, written out literally;
    `mkdir -p <OUT> && cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py`, then `CS managed`
    again: it ends with `FRESH` (do §2) or `RESUME` (do **Resume** in §2).
 4. **Browser.** Never pass `-s=` yourself and never call `playwright-cli` directly:
@@ -120,10 +129,17 @@ go through it. In this mode the rules below replace the matching parts of §1–
      `CS harvest --action <A>`, then
      `CS fail <A> --reason skipped_write_policy --detail "proxy 403"`. Never retry
      it, never `need` data for it. `GET_LINK` edit/delete links are never clicked.
-     If the **login** call itself gets 403, stop and report: the operator must
-     approve the login path in the project policy.
-   - `lab_full`: every method is forwarded (disposable lab). Use
-     `--destructive free` unless the task says otherwise, and crawl normally.
+     If the **login** call (or a step of it: 2FA, token refresh) gets 403, stop and
+     report the exact `METHOD /path` from the 403 body
+     (`Request outside project policy: POST /…`): the operator must add that path to
+     the project's allowed POST paths (`write_allow` lists the current ones).
+   - `lab_full` (the operator opted the project into lab writes): GET, HEAD, POST,
+     PUT, PATCH, DELETE and OPTIONS are forwarded to the target on every in-scope
+     path (disposable lab). Use `--destructive free` unless the task says otherwise,
+     and crawl normally.
+   - Either policy: WebSocket to an `http://` target is refused by the proxy (apps
+     like socket.io fall back to HTTP polling, which is inventoried); `wss://` works.
+     Request bodies above 16 MiB are refused.
 6. **Resume across intents.** Each intent gets a new browser session
    (`ARTEX_CRAWL_SESSION` changes) and an empty browser, but the same `OUT`. When
    `CS managed` says `RESUME`, follow **Resume** in §2 (with `PW` = `CS pw --`).
@@ -147,7 +163,7 @@ with `CS next`.
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.6"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.7"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```
@@ -416,7 +432,7 @@ controls of the logged-out pages for a short budget (default 25 actions):
 ## 10. Several roles (reference-first)
 
 - Run the highest-privilege role first (`ROLE_RANK=0`, no `REFERENCE`). Its `state.json` is the reference.
-- Then each lower role with `--reference <HOME>/crawl/<RUN_ID>/<top_role>/state.json`. Its report lists views, controls and APIs the reference role had and this role did not see: candidates for BFLA testing. The same API appearing in several roles is expected; the ledger never merges across roles.
+- Then each lower role with `--reference <HOME>/crawl/<RUN_ID>/<top_role>/state.json` (managed crawl: the top role's `PEER … state=` path, §1.1). Its report lists views, controls and APIs the reference role had and this role did not see: candidates for BFLA testing. The same API appearing in several roles is expected; the ledger never merges across roles.
 - One role at a time, with ScopeWeaver workers set to 1 for crawl tasks (parallel workers would share one browser and one account).
 - On a lab, reset the app between role runs if earlier runs changed shared data.
 

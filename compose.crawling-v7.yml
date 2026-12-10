@@ -1,7 +1,14 @@
 services:
   artex:
     environment:
-      SSL_CERT_FILE: /app/data/crawl-tls/native-upstream-ca.pem
+      # Extra CAs for HTTPS lab targets (self-signed lab CA): put PEM files in
+      # <data>/crawl-tls/ca.d/. SSL_CERT_DIR ADDS them to the system roots;
+      # SSL_CERT_FILE would REPLACE the system bundle for the whole ARTEX process
+      # (LLM API calls and public HTTPS targets would then fail TLS).
+      SSL_CERT_DIR: /etc/ssl/certs:/app/data/crawl-tls/ca.d
+      # Lab write policy (projects with "write_policy": "lab_full"): set to 1 here
+      # AND in the operator environment (configs/runtime-v7.env) to enable.
+      ARTEX_CRAWL_LAB_WRITES: ${ARTEX_CRAWL_LAB_WRITES:-0}
 
       ARTEX_CRAWL_PROJECT_SCOPE_ENABLED: "1"
       ARTEX_CRAWL_PROOF_ENABLED: "1"

@@ -33,6 +33,12 @@ services:
       ARTEX_CRAWL_PROJECT_SCOPE_ENABLED: "1"
       ARTEX_CRAWL_PROOF_ENABLED: "1"
       ARTEX_CRAWL_PROXY_AUTH_ENABLED: "1"
+      # Lab write policy (project write_policy=lab_full). Set ARTEX_CRAWL_LAB_WRITES=1
+      # in the repo .env to enable it for ARTEX and the operator together.
+      ARTEX_CRAWL_LAB_WRITES: ${ARTEX_CRAWL_LAB_WRITES:-0}
+      # Extra CAs for HTTPS lab targets: PEM files in crawl-tls/ca.d of the data
+      # volume. SSL_CERT_DIR adds them to the system roots (does not replace them).
+      SSL_CERT_DIR: /etc/ssl/certs:/app/data/crawl-tls/ca.d
     volumes: !override
       - artex-data:/app/data
       - artex-keys:/app/keys
@@ -56,6 +62,7 @@ services:
       ARTEX_PROJECT_CONFIG: /artex-data/crawl-projects/projects.json
       ARTEX_SCOPE_CHECKER: /usr/local/bin/crawlscope-check
       ARTEX_OPERATOR_PORT_END: "8120"
+      ARTEX_CRAWL_LAB_WRITES: ${ARTEX_CRAWL_LAB_WRITES:-0}
     ports:
       - "${ARTEX_OPERATOR_BIND:-127.0.0.1}:8081-8120:8081-8120"
     volumes:

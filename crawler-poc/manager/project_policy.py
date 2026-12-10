@@ -42,8 +42,16 @@ def resolve_project(project_id):
         capture_output=True,
         text=True,
         timeout=10,
-        check=True,
+        check=False,
     )
+
+    if result.returncode != 0:
+        # Surface the checker's reason (e.g. lab_full without the opt-in).
+        reason = (result.stderr or "").strip().splitlines()
+        raise ValueError(
+            "Project rejected by scope checker: "
+            + (reason[-1][:300] if reason else f"exit {result.returncode}")
+        )
 
     policy = json.loads(result.stdout)
 

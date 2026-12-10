@@ -9,6 +9,26 @@ type RequestPolicy struct {
 	AllowedOrigins   []string
 	AllowedMethods   []string
 	AllowedPostPaths []string
+	// WritePolicy: "" or "read_only" = GET/HEAD + POST to AllowedPostPaths;
+	// "lab_full" = every method in AllowedMethods on every in-scope path.
+	WritePolicy string
+}
+
+// safeWritePath rejects encoded, backslash, doubled-slash and dot segments.
+func safeWritePath(u *url.URL) bool {
+	if u.RawPath != "" ||
+		strings.Contains(u.Path, "\\") ||
+		strings.Contains(u.Path, "//") {
+		return false
+	}
+
+	for _, segment := range strings.Split(u.Path, "/") {
+		if segment == "." || segment == ".." {
+			return false
+		}
+	}
+
+	return true
 }
 
 func (p RequestPolicy) Allows(
@@ -51,18 +71,17 @@ func (p RequestPolicy) Allows(
 	case "GET", "HEAD":
 		return true
 
+	case "PUT", "PATCH", "DELETE", "OPTIONS":
+		return p.WritePolicy == WritePolicyLabFull && safeWritePath(u)
+
 	case "POST":
 
-		if u.RawPath != "" ||
-			strings.Contains(u.Path, "\\") ||
-			strings.Contains(u.Path, "//") {
+		if !safeWritePath(u) {
 			return false
 		}
 
-		for _, segment := range strings.Split(u.Path, "/") {
-			if segment == "." || segment == ".." {
-				return false
-			}
+		if p.WritePolicy == WritePolicyLabFull {
+			return true
 		}
 
 		for _, path := range p.AllowedPostPaths {

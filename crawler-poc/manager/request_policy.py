@@ -1,6 +1,22 @@
-"""Enforce operator-approved request methods and paths."""
+"""Enforce operator-approved request methods and paths.
+
+read_only (default): GET/HEAD anywhere in scope, POST only to allowed_post_paths.
+lab_full: every method in allowed_methods on every in-scope path (disposable labs;
+the scope checker only returns it when ARTEX_CRAWL_LAB_WRITES=1).
+"""
 
 from urllib.parse import unquote
+
+WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+
+
+def _safe_write_path(path):
+    return not (
+        unquote(path) != path
+        or "\\" in path
+        or "//" in path
+        or any(x in (".", "..") for x in path.split("/"))
+    )
 
 
 def request_allowed(policy, method, uri):
@@ -38,15 +54,13 @@ def request_allowed(policy, method, uri):
     if method in ("GET", "HEAD"):
         return True
 
-    if method != "POST":
+    if method not in WRITE_METHODS or not _safe_write_path(path):
         return False
 
-    if (
-        unquote(path) != path
-        or "\\" in path
-        or "//" in path
-        or any(x in (".", "..") for x in path.split("/"))
-    ):
+    if policy.get("write_policy") == "lab_full":
+        return True
+
+    if method != "POST":
         return False
 
     return path in post_paths

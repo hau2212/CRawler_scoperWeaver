@@ -29,6 +29,11 @@ type Project struct {
 	AllowedOrigins   []string `json:"allowed_origins"`
 	AllowedMethods   []string `json:"allowed_methods,omitempty"`
 	AllowedPostPaths []string `json:"allowed_post_paths,omitempty"`
+	// WritePolicy is "read_only" (default: GET/HEAD plus POST to
+	// AllowedPostPaths) or "lab_full" (every crawl method on every in-scope
+	// path, for disposable labs). lab_full is a per-project opt-in and is
+	// honoured only where LabWritesEnv=1 is also set (see ResolvePolicy).
+	WritePolicy string `json:"write_policy,omitempty"`
 }
 
 type Config struct {
@@ -92,6 +97,14 @@ func LoadConfig(path string) (*Config, error) {
 		if !OriginAllowed(p.TargetURL, p.AllowedOrigins) {
 			return nil, fmt.Errorf(
 				"invalid target scope for project %s", id,
+			)
+		}
+
+		switch p.WritePolicy {
+		case "", WritePolicyReadOnly, WritePolicyLabFull:
+		default:
+			return nil, fmt.Errorf(
+				"invalid write policy for project %s", id,
 			)
 		}
 	}

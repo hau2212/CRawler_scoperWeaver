@@ -1,0 +1,34 @@
+[
+  {
+    "name": "lab_put",
+    "method": "PUT",
+    "origin": "http://host.docker.internal:5000",
+    "uri": "/api/Products/1",
+    "body": "{\"name\":\"x\"}",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000001.efcf8f7bcf171afd7580ada8a6e38194b55b322bb03192b6054c18bf672997a9"
+  },
+  {
+    "name": "lab_patch",
+    "method": "PATCH",
+    "origin": "https://app.example.test",
+    "uri": "/rest/basket/1?x=1",
+    "body": "{\"q\":2}",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000002.090d052a8874b7c02c18a398b1e75c78f77ee9958a71a358316927db87c5fa55"
+  },
+  {
+    "name": "lab_delete",
+    "method": "DELETE",
+    "origin": "https://app.example.test",
+    "uri": "/api/Feedbacks/7",
+    "body": "",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000003.f13cbf6fe1d92c649ef3ea97ec5413124e402a38e7e5aa4035330dc1fe715839"
+  },
+  {
+    "name": "lab_options",
+    "method": "OPTIONS",
+    "origin": "http://host.docker.internal:5000",
+    "uri": "/api/Products",
+    "body": "",
+    "proof": "v1.session-a.1800000000.00000000000000000000000000000004.40d126d3ca24d6c69a028c7531c7afafd5570465f0d77336d06a45959f9f8a87"
+  }
+]

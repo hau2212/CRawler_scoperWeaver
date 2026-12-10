@@ -192,6 +192,11 @@ def cmd_project_add(args):
     }
     if posts:
         project["allowed_post_paths"] = posts
+    if args.write_policy == "lab_full":
+        if os.environ.get("ARTEX_CRAWL_LAB_WRITES") != "1":
+            fail("write policy lab_full needs ARTEX_CRAWL_LAB_WRITES=1 "
+                 "(set it in repo .env, then restart the stack)")
+        project["write_policy"] = "lab_full"
     old = PROJECTS.read_text(encoding="utf-8")
     data["projects"][args.id] = project
     write_private(PROJECTS, json.dumps(data, indent=2) + "\n")
@@ -201,6 +206,7 @@ def cmd_project_add(args):
         write_private(PROJECTS, old)
         raise
     say(f"PROJECT {args.id} OK target={policy['target_url']} "
+        f"writes={policy.get('write_policy') or 'read_only'} "
         f"methods={','.join(policy['allowed_methods'])} "
         f"post={','.join(policy.get('allowed_post_paths') or []) or '-'}")
 
@@ -214,6 +220,7 @@ def cmd_project_list(args):
         say("(no projects)")
     for pid, p in sorted(data["projects"].items()):
         say(f"{pid}\t{'enabled' if p.get('enabled') else 'disabled'}\t{p.get('target_url')}\t"
+            f"{p.get('write_policy') or 'read_only'}\t"
             f"{','.join(p.get('allowed_methods') or [])}\t"
             f"{','.join(p.get('allowed_post_paths') or []) or '-'}")
 
@@ -514,6 +521,9 @@ def main():
     p.add_argument("--target", required=True)
     p.add_argument("--methods", nargs="*")
     p.add_argument("--post-path", action="append")
+    p.add_argument("--write-policy", choices=("read_only", "lab_full"), default="read_only",
+                   help="lab_full: forward every method on every in-scope path (disposable "
+                        "lab only; needs ARTEX_CRAWL_LAB_WRITES=1 for ARTEX and the operator)")
     p = sub.add_parser("project-list")
     p.add_argument("--json", action="store_true")
     p = sub.add_parser("project-remove")

@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v2.6): hướng dẫn cho người dùng
+# api-recon (UI API crawler v2.7): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v2.6, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v2.7, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -87,6 +87,13 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
 
+## Mới trong v2.7
+
+- **Target HTTPS:** `SCOPE` dạng `host:443` (hoặc `host:80`) giờ khớp với URL không ghi cổng (`https://host/...`). Trước đây mọi API của target HTTPS bị coi là ngoài scope, inventory rỗng.
+- **Ledger theo session proxy:** `CS managed` in `RUN_ID=<project>-<session>` và `OUT=...`; hết cảnh 2 task cùng role ghi chung một `state.json`, và chạy lại project không còn "RESUME" vào ledger cũ đã xong. Các ledger khác của cùng project hiện ở dòng `PEER` (dùng làm `--reference` cho role thấp hơn).
+- **Trình duyệt qua proxy HTTPS:** cấu hình trình duyệt bật `ignoreHTTPSErrors` (CA của proxy gắn tag không nằm trong trust store của Chromium). An toàn vì mitmdump và proxy ARTEX phía sau đều kiểm tra chứng chỉ thật của target.
+- **Chính sách ghi:** `CS managed` in thêm `methods=`; `write_policy=lab_full` (project bật chế độ lab) cho mọi method. Khi login bị 403, báo đúng `METHOD /path` để người vận hành thêm vào danh sách POST.
+
 ## Mới trong v2.6: chế độ ARTEX managed crawl
 
 Khi task được tạo từ form **API Crawling** (mô tả bắt đầu bằng `[ARTEX-MANAGED-CRAWL:<session>]`,
@@ -94,7 +101,7 @@ worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ man
 
 - Cấu hình (`TARGET_URL`, `SCOPE`, `ROLE`, `ROLE_RANK`, `ACCOUNT`, `RUN_ID`, `WRITE_POLICY`) lấy từ khối
   cấu hình trong mô tả task; mật khẩu lấy bằng tool `list_task_credentials`, không nằm trong mô tả.
-- Kết quả ghi vào `$HOME/crawl/<RUN_ID>/<ROLE>` (thường là `/app/data/exec-home/crawl/...`), giống chế độ thường.
+- Kết quả ghi vào `$HOME/crawl/<project>-<session proxy>/<ROLE>` (dòng `OUT=` của `CS managed`). Mỗi session proxy một ledger riêng, nên 2 tài khoản cùng role chạy song song hay chạy lại project không ghi đè lên nhau (từ v2.7).
 - `CS managed` hỏi proxy gắn nhãn "bạn là ai" (account, role, target, chính sách ghi) — câu trả lời của
   proxy được tin hơn mô tả task.
 - ARTEX 7: proxy crawl có xác thực (`ARTEX_CRAWL_PROXY_AUTH_REQUIRED=1`). `CS pw -- open` tự tạo file cấu hình
@@ -108,9 +115,10 @@ worker có biến `ARTEX_CRAWL_PROXY`), skill tự chuyển sang chế độ man
   (áp dụng cho cả chế độ thường, SKILL.md §2 "Resume").
 - Ở chế độ thường, mật khẩu cũng có thể để trong mục *Test accounts* của task; skill lấy bằng
   `list_task_credentials` khi mô tả chỉ ghi username.
-- `WRITE_POLICY=read_only`: proxy chặn mọi lệnh ghi trừ đường dẫn đăng nhập; skill bấm mỗi form một lần
+- `WRITE_POLICY=read_only`: proxy chặn mọi lệnh ghi trừ các đường dẫn POST được duyệt; skill bấm mỗi form một lần
   để ghi nhận endpoint (proxy trả 403, không gì tới server) rồi đánh dấu `skipped_write_policy`.
-  `lab_full`: crawl đầy đủ với `--destructive free` (chỉ cho lab reset được).
+  `lab_full` (project tạo với `--write-policy lab_full` và cả ARTEX lẫn operator bật `ARTEX_CRAWL_LAB_WRITES=1`):
+  mọi method được chuyển tới target, crawl đầy đủ với `--destructive free` (chỉ cho lab reset được).
 
 Phía người vận hành: xem `crawler-poc/README.md` (chỉ có ở bản repo kèm Crawl Console).
 

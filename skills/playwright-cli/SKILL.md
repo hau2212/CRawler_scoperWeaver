@@ -444,6 +444,8 @@ export PLAYWRIGHT_MCP_BROWSER=chromium
 : "${ARTEX_CRAWL_SESSION:?Missing crawl session}"
 
 export PLAYWRIGHT_MCP_PROXY_SERVER="$ARTEX_CRAWL_PROXY"
+# HTTPS targets: accept the tagging proxy's MITM certificate (see config below).
+export PLAYWRIGHT_MCP_IGNORE_HTTPS_ERRORS=true
 export PLAYWRIGHT_MCP_PROXY_BYPASS='<-loopback>'
 if [[ -L "$HOME/pw-tmp" || -L "$TMPDIR" ]]; then
     echo "Unexpected browser temp symlink" >&2
@@ -466,7 +468,10 @@ p = os.environ["ARTEX_CRAWL_BROWSER_CONFIG"]
 config = {"browser":{"browserName":"chromium","launchOptions":{
     "headless":True,"proxy":{"server":os.environ["ARTEX_CRAWL_PROXY"],
     "username":"artex-crawl","password":os.environ["ARTEX_CRAWL_PROXY_PASSWORD"],
-    "bypass":"<-loopback>"}}}}
+    "bypass":"<-loopback>"}},
+    # The tagging proxy re-signs HTTPS with its own CA; both proxies behind it
+    # verify the real target certificate, so the browser may accept it.
+    "contextOptions":{"ignoreHTTPSErrors":True}}}
 fd, tmp = tempfile.mkstemp(prefix="proxy-config-", dir=os.path.dirname(p))
 try:
     with os.fdopen(fd,"w") as f:
