@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v2.7) — reference
+# api-recon (UI API crawler v2.10) — reference
 
 ## A. Valid form data
 
@@ -52,6 +52,9 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | `modify A` | A edits an existing record but was not classified so | moved to the late phase |
 | `session --event lost|restored|relogin_failed [--action A]` | session events | instructions |
 | `relogin` | after a lost session | `RESTORED` / `NEED_LOGIN` |
+| `auto [--max 25]` | start of every loop round: runs plain clicks/links itself | `AUTO A… -> RESULT …` lines, then `HANDOFF <A> …` / harvest output + `AUTO stopped` / `AUTO paused` |
+| `step` | a manual loop turn (replaces next + restore + locate) | `NEXT {json}`, `RESTORE …` / `DIRECT …`, `LOCATE REF eN` / `LOCATE NOTFOUND …` |
+| `overlay` | a dialog covers the page / click intercepted | `OVERLAY closed: <button>` / `NO_OVERLAY` |
 | `authcheck --snapshot F --url U` | doubt about the session | `AUTHED` / `NOT_AUTHED` |
 | `static --file F` | import a static endpoint list (`METHOD /path` per line, e.g. from an OpenAPI document) | `OK static endpoints added=n` |
 | `status` | every ~25 actions | one line of counters |
@@ -165,7 +168,7 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | Multi-page (non-SPA) app: form posts missing | the POST is the page navigation itself; cross-check in ScopeWeaver Traffic and add it with `api --file` from a saved `PW requests --static` output |
 | `harvest` cannot run at all | manual fallback: `PW requests --filter=<scope> > <OUT>/tmp/r.txt`, `CS api --file <OUT>/tmp/r.txt --action A`, `PW requests --clear`, `PW eval "location.href"`, `PW snapshot --filename=<OUT>/snaps/current.yaml`, `CS observe --url <url> --snapshot <OUT>/snaps/current.yaml --from A` |
 | The same flow keeps failing on one step | let the retry limit log it; do not loop by hand |
-| `grep '^VERSION' cs.py` is not `2.7`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
+| `grep '^VERSION' cs.py` is not `2.10`, or `CS guard on` / `CS owncheck` is "invalid choice" | an old `crawlstate.py` is installed: copy `scripts/crawlstate.py` from the current skill package over `<skills>/api-recon/scripts/` and start a new run |
 | `playwright-cli open` fails with "Chromium distribution 'chrome' is not found" | `playwright-cli` was called directly: use `PW` (`CS pw --session <SES> --`), which sets `PLAYWRIGHT_MCP_BROWSER=chromium` (an env var in docker-compose does not reach agents) |
 | `playwright-cli open` fails with "Executable doesn't exist … chromium-1255" | the image predates the Dockerfile line that installs `@playwright/cli`'s own Chromium: rebuild the image |
 | form POSTs / page loads missing from `api_list.txt` | newer playwright-cli hides navigations as "static"; v2.2+ re-reads with `--static` automatically, so check the VERSION |
@@ -177,6 +180,8 @@ Slow app: raise `--settle` to 2–3 s. Huge app: lower `--max-depth`, keep `--si
 | Managed crawl: login answers `403 Request outside project policy: POST /…` | that path is not in `write_allow`: stop and report the exact `METHOD /path`; the operator adds it to the project's allowed POST paths |
 | Managed crawl, HTTPS target: every API is listed out of scope / `api_list` empty | ledger older than 2.7 (`host:443` did not match `https://host/`); or `SCOPE` names another host: use the host of `target` |
 | Managed crawl, HTTPS target: browser shows `ERR_CERT_AUTHORITY_INVALID` | browser opened without the ledger's settings (`playwright-cli` called directly): `CS pw -- close`, `CS pw -- open <TARGET_URL>` |
+| Every `restore` answers `MISMATCH similarity≈0.1`; snapshot shows almost only one dialog; clicks fail with `intercepts pointer events` | a modal overlay (welcome/tour dialog) was closed with Escape and returns on every load. From 2.9 `restore`/`relogin` close it with its own button; otherwise `CS overlay` |
+| Managed crawl: `BUSY` / `LEDGER BUSY` | another worker of the same task drives this ledger (written < 4 min ago): end the intent, do not open a browser; it is taken over automatically once idle |
 | Managed crawl: `RESUME` on a brand-new task | impossible from 2.7 on (one ledger per proxy session); with an older ledger the run resumed another task's `state.json` |
 | Managed crawl: requests answered `407 Proxy authentication required` | ARTEX 7 proxy with authentication: the browser was opened without the private config. Always open with `CS pw -- open <url>` (it adds `--config`); `CS pw -- close` first if a browser is already open. `ERROR … credential is missing or invalid`: stop and report |
 | Managed crawl: a new intent finds an empty browser | expected: each intent has its own `ARTEX_CRAWL_SESSION`. `CS pw -- open <TARGET_URL>`, `CS relogin`, `CS guard on`, then `CS next`; never `init` again |

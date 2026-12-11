@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v2.7): hướng dẫn cho người dùng
+# api-recon (UI API crawler v2.10): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v2.7, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v2.10, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,29 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v2.10
+
+- **`CS auto` (autopilot):** ledger tự chạy các action đơn giản (bấm nút/link/phân trang) gồm next → restore → locate → click → harvest, mỗi action một dòng `AUTO …`, **không tốn lượt suy nghĩ của AI**. Gặp việc cần phán đoán (form, submit, flow, sửa/xoá, hint, không tìm thấy phần tử, MISMATCH, mất session, hộp thoại) thì dừng với `HANDOFF` và trả action đó cho AI. Thử trên Juice Shop: khoảng 5–17 giây/action thay vì khoảng 50 giây.
+- **Bỏ file tĩnh khỏi danh sách API:** ngoài `.js/.css/ảnh/font` như trước, giờ bỏ thêm thư mục tài nguyên front-end (`/assets/`, `/static/`, `/i18n/`, `/_next/static/`…; chỉ với GET) và kênh realtime (`/socket.io/`, SockJS, HMR).
+
+## Mới trong v2.9.2
+
+- **`CS pw` tự xử lý hộp thoại phủ trang:** sau `open`/`goto`/`reload`, hộp thoại chào mừng/cookie/tour mở ra lúc tải trang được đóng bằng nút của chính nó (`OVERLAY closed after load: …`). Lệnh `click`/`fill`/… bị chặn vì `intercepts pointer events` sẽ tự đóng hộp thoại rồi thử lại một lần; nếu nút cần bấm nằm trong chính hộp thoại đó (vd nút đồng ý cookie) thì báo đã xong, không thử lại. Hết lỗi `Timeout 5000ms exceeded … intercepts pointer events` lúc mới mở trang.
+
+## Mới trong v2.9.1
+
+- **Lưới sản phẩm / thẻ:** khi hai thẻ cùng loại trên một màn hình mở ra cùng một màn hình (ví dụ cùng một hộp thoại chi tiết), các thẻ còn lại được bỏ qua ngay (`sibling`), kể cả khi màn hình đó lần đầu được mở bằng một loại nút khác. Trước đây mỗi thẻ sản phẩm vẫn bị bấm thử một lần.
+
+## Mới trong v2.9
+
+- **Hộp thoại phủ trang (welcome, tour, pop-up):** `restore` và `relogin` tự đóng hộp thoại mở ra sau khi tải trang bằng **nút đóng của chính nó** (không dùng Escape, vì Escape đóng mà app không nhớ, tải lại là hiện lại) rồi lưu lại `auth.json` để lần sau không hiện nữa. Trước đây hộp thoại che cả trang khỏi snapshot nên mọi `restore` đều `MISMATCH similarity≈0.1` và agent mất nhiều lượt dò lỗi. Lệnh mới `CS overlay` làm việc này theo yêu cầu.
+- **`CS step`:** gộp `next` → `relogin`/`restore`/`direct` → snapshot mới → `locate` vào một lệnh; mỗi action chỉ còn 2 lượt gọi (step, rồi thực thi + harvest) thay vì 3–4.
+
+## Mới trong v2.8
+
+- **Một worker một ledger:** ARTEX có thể chạy nhiều worker cho cùng một task (mỗi worker một browser). Worker nào ghi ledger gần nhất giữ quyền điều khiển; worker khác nhận `BUSY`/`LEDGER BUSY` và phải kết thúc intent, không mở browser. Ledger im lặng quá 4 phút (đổi bằng `CRAWL_DRIVER_IDLE_SECS`) thì worker khác được tiếp quản.
+- Form "API Crawling" của ARTEX giờ tạo task với `seedFirstIntent` (worker chạy skill ngay, giống "Dispatch first intent directly" của ScopeWeaver) và goal yêu cầu chạy api-recon.
 
 ## Mới trong v2.7
 

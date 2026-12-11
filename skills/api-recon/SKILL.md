@@ -83,7 +83,11 @@ go through it. In this mode the rules below replace the matching parts of §1–
    `MANAGED session=… proxy=… proxy_auth=required|none account=… role=… target=… project=… write_policy=… methods=… write_allow=…`,
    then `RUN_ID=<project>-<proxy session>`, `OUT=<HOME>/crawl/<RUN_ID>/<role>`,
    zero or more `PEER rank=… role=… phase=… state=…` lines (ledgers of other accounts of
-   the same project) and `FRESH` or `RESUME`.
+   the same project) and `FRESH`, `RESUME` or `BUSY`.
+   **`BUSY`** (or `LEDGER BUSY` from any later command): another worker of this task is
+   already crawling this account. Do not open, use or close a browser, do not call the
+   ledger again: end the intent and report `api-recon already running in <session>`.
+   Only one worker drives a ledger; a ledger idle for 4 minutes can be taken over.
    `ERROR …` (proxy unreachable, session or credential missing): stop and report;
    never crawl without the proxy.
 2. **Config.** If the description has a config block (`TARGET_URL`, `SCOPE`, `ROLE`,
@@ -163,13 +167,21 @@ with `CS next`.
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.7"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.10"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```
 
 1. **Log in through the UI** with `ACCOUNT`. Take a snapshot to a file and read only what you need: `PW snapshot --filename=<OUT>/tmp/login.yaml`, then `CS inputs --snapshot <OUT>/tmp/login.yaml` to get the field refs. Fill, submit. CAPTCHA/MFA on login → log it in your final answer and stop.
-2. **Clear first-visit overlays** (welcome dialog, cookie banner, tour): dismiss them now so they do not pollute every screen.
+2. **Clear first-visit overlays** (welcome dialog, cookie banner, tour) with **their own
+   close/dismiss button**, never with Escape: Escape hides a dialog without the app
+   remembering it, so it comes back on every reload, blocks clicks and hides the whole
+   page from snapshots (every `restore` then answers `MISMATCH similarity≈0.1`).
+   `CS pw -- open|goto|reload` does this for you after every page load (`OVERLAY closed
+   after load: …` = take a new snapshot), and a `CS pw -- click|fill|…` blocked because an
+   overlay `intercepts pointer events` closes it and retries once (`OVERLAY closed: …`).
+   `CS overlay` does the same on demand. `restore` and `relogin` close such overlays themselves
+   after each page load and print `OVERLAY closed after load: …`.
 3. **Pick an auth marker**: the accessible name of a control that is visible on the page **without opening any menu** and *only when logged in* (a basket/cart button, an avatar or account button that shows the user, a `Logout` button only if it is directly visible). Do not use items that live inside a closed menu or drawer: the ledger would think the session is lost on every screen. It must be a regex fragment, case-insensitive.
 4. **Initialise the ledger** and save the session:
 
@@ -195,7 +207,24 @@ If the browser session is ever re-opened (`PW open`), run `CS guard on` again.
 
 ## 3. The loop
 
-Repeat until `next` says `DONE`:
+Repeat until `next` says `DONE`. **Start every round with `CS auto`** (autopilot): it
+runs plain clicks and links by itself (next → restore → locate → click → harvest) and
+prints one `AUTO A12 click … -> NEW S7 … | GET /api/…` line per action, with no turn of
+yours in between. It stops with:
+- `HANDOFF <A> …` — that action needs you (form, submit, flow, edit/delete, hint,
+  NOTFOUND, MISMATCH, failed click). The lines above it are exactly what `CS step` would
+  print: execute the action (step 4), `CS harvest --action <A>`, then `CS auto` again.
+- the full harvest output + `AUTO stopped` — react to it (§3.2: lost session, dialog,
+  no request…), then `CS auto` again.
+- `AUTO paused after N` — run `CS auto` again. `next is DONE` — the crawl is finished.
+
+For a single manual round, **use `CS step`**: it does steps 1-3 below in one
+call (next → relogin if flagged → restore, or open `direct` → fresh snapshot → locate)
+and prints `NEXT {json}`, then `RESTORE …` / `DIRECT …`, then `LOCATE REF eN` or
+`LOCATE NOTFOUND …`. Then execute the action (step 4) and `CS harvest --action <A>`
+(step 5). After `DIRECT …` skip execute: harvest right away. Answers of `RESTORE` and
+`LOCATE` mean the same as below. One `step` + one execute-and-harvest call per action
+keeps the crawl fast; do not write your own helper scripts for this.
 
 ```text
 1. CS next                                   -> one JSON line

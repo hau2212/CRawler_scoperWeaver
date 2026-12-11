@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.7, ScopeWeaver).
+"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.9, ScopeWeaver).
 
 The agent (LLM) makes every judgement call: how to fill a form, why a button is
 disabled, whether a flow needs data from another flow, whether the session is
@@ -27,11 +27,12 @@ import re
 import subprocess
 import sys
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stdout
+import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "2.7"
+VERSION = "2.10"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -100,6 +101,17 @@ SIBLING_ROLES = {"clickable", "link", "option", "treeitem", "row", "gridcell", "
 
 STATIC_EXT_RE = re.compile(
     r"\.(js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|webp|avif|mp4|webm|mp3|wav)(\?|$)", re.I)
+# Front-end asset folders (GET only): translation files, uploaded images without an
+# extension, framework bundles. Not APIs, only noise in the inventory.
+STATIC_DIR_RE = re.compile(
+    r"^/(assets|static|_next/static|build|dist|fonts|images|img|media|i18n|locales|webjars)/", re.I)
+# Realtime transport handshakes/polling (socket.io, SockJS, dev-server HMR): not APIs.
+TRANSPORT_RE = re.compile(r"^/(socket\.io|sockjs(-node)?|__webpack_hmr|_next/webpack-hmr)(/|$)", re.I)
+
+
+def is_static(path, method="GET"):
+    return bool(STATIC_EXT_RE.search(path) or TRANSPORT_RE.match(path)
+                or (method in ("GET", "HEAD") and STATIC_DIR_RE.match(path)))
 
 REASONS = {
     # category: failed
@@ -187,6 +199,8 @@ def url_tpl(url):
 
 
 DEFAULT_PORTS = ("80", "443")
+# A ledger written by another worker session within this many seconds is busy.
+DRIVER_IDLE_SECS = int(os.environ.get("CRAWL_DRIVER_IDLE_SECS", "240"))
 
 
 def _host_port(value):
@@ -366,9 +380,21 @@ class Store:
             # (ARTEX_CRAWL_SESSION = <session>-<worker>). Follow it so a ledger started by
             # an earlier intent keeps driving the browser of the current one.
             live = os.environ.get("ARTEX_CRAWL_SESSION")
-            if write and live and self.d.get("meta", {}).get("session") != live:
-                self.d["meta"].setdefault("sessions_seen", []).append(self.d["meta"].get("session"))
-                self.d["meta"]["session"] = live
+            meta = self.d.get("meta", {})
+            if write and live and meta.get("session") != live:
+                # One driver per ledger. ARTEX may run several workers of one task at
+                # once (each with its own browser session); only the one that wrote
+                # last keeps the ledger until it has been idle for DRIVER_IDLE_SECS.
+                idle = time.time() - float(meta.get("session_ts") or 0)
+                if meta.get("phase") != "done" and idle < DRIVER_IDLE_SECS:
+                    die(f"LEDGER BUSY: worker session {meta.get('session')} drove this ledger "
+                        f"{int(idle)}s ago. Another worker is already crawling this account: do NOT "
+                        f"open, use or close any browser and do not call the ledger again. End this "
+                        f"intent now and report: api-recon already running in {meta.get('session')}.")
+                meta.setdefault("sessions_seen", []).append(meta.get("session"))
+                meta["session"] = live
+            if write and live:
+                meta["session_ts"] = time.time()
             yield self
             if write:
                 tmp = self.path + ".tmp"
@@ -699,6 +725,7 @@ def cmd_init(args):
             "allow_password_change": args.allow_password_change,
             "anon_sweep": not args.no_anon_sweep,
             "session": args.session or os.environ.get("ARTEX_CRAWL_SESSION") or f"crawl-{args.role}",
+            "session_ts": time.time() if os.environ.get("ARTEX_CRAWL_SESSION") else 0,
             "auth_marker": args.auth_marker, "login_url_re": args.login_url_re,
             "reference": os.path.abspath(args.reference) if args.reference else None,
             "settle": args.settle,
@@ -750,12 +777,20 @@ def learn_siblings(S, a, reached):
     """Two tiles of the same kind on one screen lead to the same screen type:
     skip the remaining tiles of that kind (product grids, table rows...)."""
     d = S.d
+
+    def same_kind(b):
+        return (b["id"] != a["id"] and b["state"] == a["state"] and b["role"] == a["role"]
+                and b["kind"] == a["kind"] and b["region"] == a["region"])
+
     pa = reached.get("parent_action")
     first = d["actions"].get(pa) if pa else None
-    if not first or first["id"] == a["id"]:
-        return 0
-    if not (first["state"] == a["state"] and first["role"] == a["role"] and first["kind"] == a["kind"]
-            and first["region"] == a["region"]):
+    if not (first and same_kind(first)):
+        # the screen was first reached by another kind of control (a "more info" button):
+        # look for an earlier tile of THIS kind that already led to the same screen
+        rid = reached["id"]
+        first = next((b for b in d["actions"].values() if same_kind(b) and b.get("status") == "done"
+                      and str(b.get("result") or "").split(":")[-1] == rid), None)
+    if not first:
         return 0
     n = 0
     for lst in ("queue", "stack", "low"):
@@ -1581,7 +1616,7 @@ def record_requests(S, text, aid, calls=None, parsed=None):
             continue
         method, url, status = mm.group("method"), mm.group("url"), (mm.group("status") or "").strip()
         sch, host, path, query, frag = url_parts(url)
-        if not host_in_scope(host, m["scope"]) or STATIC_EXT_RE.search(path) or path.startswith(GUARD_PROBE):
+        if not host_in_scope(host, m["scope"]) or is_static(path, method) or path.startswith(GUARD_PROBE):
             continue
         total += 1
         key, tp = api_key(method, url)
@@ -2084,7 +2119,7 @@ def record_forms(S, items, sid):
             meth = (f.get("m") or "GET").upper()
             act = f.get("act") or ""
             sch, host, path, query, frag = url_parts(act)
-            if not host_in_scope(host, m["scope"]) or STATIC_EXT_RE.search(path):
+            if not host_in_scope(host, m["scope"]) or is_static(path, meth):
                 continue
             params = [p for p in (f.get("ps") or []) if isinstance(p, str)][:40]
             if meth == "GET":
@@ -2313,9 +2348,22 @@ def cmd_managed(args):
     print(f"OUT={out}")
     for rank, role, phase, state in managed_peers(ident, out):
         print(f"PEER rank={rank} role={role} phase={phase} state={state}")
-    print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)"
-          if os.path.exists(os.path.join(out, "state.json"))
-          else "FRESH no state.json yet: run Setup (section 2)")
+    state = os.path.join(out, "state.json")
+    if not os.path.exists(state):
+        print("FRESH no state.json yet: run Setup (section 2)")
+        return
+    try:
+        with open(state) as f:
+            meta = json.load(f).get("meta", {})
+    except (OSError, ValueError):
+        meta = {}
+    idle = time.time() - float(meta.get("session_ts") or 0)
+    if meta.get("session") not in (None, live) and meta.get("phase") != "done" and idle < DRIVER_IDLE_SECS:
+        print(f"BUSY worker session {meta.get('session')} drove this ledger {int(idle)}s ago: another "
+              f"worker is crawling this account. Do NOT open or use a browser; end this intent and "
+              f"report: api-recon already running in {meta.get('session')}.")
+        return
+    print("RESUME state.json exists: do NOT init again (see SKILL.md 1.1)")
 
 
 def cmd_pw(args):
@@ -2334,8 +2382,12 @@ def cmd_pw(args):
         except (OSError, ValueError, KeyError):
             die("no session: set ARTEX_CRAWL_SESSION or run init first")
     env = pw_env()
+    cmd = ["playwright-cli", f"-s={session}", *pw_argv(argv, env)]
+    if argv[0] in POINTER_CMDS or argv[0] in LOAD_CMDS:
+        rc = pw_with_overlay_guard(session, argv, cmd, env)
+        sys.exit(rc)
     try:
-        p = subprocess.run(["playwright-cli", f"-s={session}", *pw_argv(argv, env)], env=env)
+        p = subprocess.run(cmd, env=env)
     except FileNotFoundError:
         die("playwright-cli not found in PATH")
     if argv[0] == "close" and env.get("TMPDIR") and env.get("ARTEX_CRAWL_PROXY"):
@@ -2344,6 +2396,57 @@ def cmd_pw(args):
         except OSError:
             pass
     sys.exit(p.returncode)
+
+
+POINTER_CMDS = ("click", "dblclick", "hover", "check", "uncheck", "select", "fill", "type", "drag")
+LOAD_CMDS = ("open", "goto", "reload")
+INTERCEPT_RE = re.compile(r"intercepts pointer events", re.I)
+ARIA_REF_ARG_RE = re.compile(r"f?\d*e\d+")
+
+
+def _run_echo(cmd, env):
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, env=env)
+    except FileNotFoundError:
+        die("playwright-cli not found in PATH")
+    out = (p.stdout or "") + (p.stderr or "")
+    sys.stdout.write(out)
+    sys.stdout.flush()
+    return p.returncode, out
+
+
+def pw_with_overlay_guard(session, argv, cmd, env):
+    """Run a browser command; deal with modal overlays (welcome/tour dialogs) for the agent:
+    - after open/goto/reload, close a dialog that the page load opened;
+    - a click/fill blocked because an overlay 'intercepts pointer events' closes the
+      overlay with its own close button and is retried once."""
+    rc, out = _run_echo(cmd, env)
+    if argv[0] in LOAD_CMDS:
+        if rc == 0:
+            time.sleep(1.0)
+            closed = dismiss_overlays(session)
+            if closed:
+                print(f"OVERLAY closed after load: {', '.join(closed)}. Refs above are stale: take a new snapshot.")
+        return rc
+    if rc != 0 and INTERCEPT_RE.search(out or ""):
+        closed = dismiss_overlays(session)
+        if not closed:
+            print("OVERLAY blocks the click but no modal dialog with a close button was found: "
+                  "take a snapshot and close it yourself (never with Escape if it has a close button).")
+            return rc
+        ref = argv[1] if len(argv) > 1 and ARIA_REF_ARG_RE.fullmatch(argv[1]) else None
+        if ref:
+            _, vis = pw(session, "eval", "el => !!(el.isConnected && el.getClientRects().length)", ref)
+            mres = re.search(r"###\s*Result\s*\n(.*?)(?:\n###\s|\Z)", vis or "", re.S)
+            if mres and mres.group(1).strip() == "false":
+                print(f"OVERLAY closed: {', '.join(closed)}. The target {ref} belonged to the overlay and is "
+                      f"gone with it: nothing to retry. Take a new snapshot.")
+                return 0
+        print(f"OVERLAY closed: {', '.join(closed)}; retrying `{argv[0]}` once")
+        rc, out = _run_echo(cmd, env)
+        if rc != 0:
+            print("Retry failed: take a new snapshot (the overlay may have been the target, or refs changed).")
+    return rc
 
 
 def _pw_raw(cmd, timeout):
@@ -2393,6 +2496,46 @@ def take_snapshot(session, path):
     if rc != 0 or not os.path.exists(path):
         rc, out = pw(session, "snapshot", f"--filename={path}")
     return os.path.exists(path), out
+
+
+# A modal overlay (welcome dialog, tour, newsletter pop-up) that is open right after a page
+# load blocks clicks behind it and hides the rest of the page from the accessibility
+# snapshot. Close it with its OWN close/dismiss button: pressing Escape usually closes it
+# without the app remembering, so it comes back on every reload. Two passes: clear
+# "close" words first, then neutral acknowledgements (never anything else).
+OVERLAY_JS = (
+    "(() => { const vis = e => { const r = e.getBoundingClientRect(); const s = getComputedStyle(e);"
+    " return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none'; };"
+    " const dl = [...document.querySelectorAll('[aria-modal=\"true\"],[role=dialog],[role=alertdialog],dialog[open]')]"
+    ".filter(vis); if (!dl.length) return [0, ''];"
+    " const strong = /(^|\\b)(close|dismiss|no thanks|not now|maybe later|later|skip|đóng|bỏ qua|để sau)(\\b|$)|^\\s*[×✕✖xX]\\s*$/i;"
+    " const weak = /^\\s*(ok|okay|got it|understood|continue|đã hiểu)\\s*!?\\s*$/i;"
+    " for (const rx of [strong, weak]) { for (const d of dl) {"
+    " for (const b of [...d.querySelectorAll('button,[role=button],a[href=\"#\"],a:not([href])')].filter(vis)) {"
+    " const label = [b.getAttribute('aria-label'), b.getAttribute('title'), (b.innerText || '').trim()]"
+    ".filter(Boolean).join(' ').replace(/\\s+/g, ' ').slice(0, 60);"
+    " if (label && rx.test(label)) { b.click(); return [dl.length, label]; } } } }"
+    " return [dl.length, '']; })()")
+
+
+def dismiss_overlays(session, settle=1.0, rounds=3):
+    """Close modal overlays that cover the page. Returns the labels clicked
+    ('Escape' when an overlay had no recognisable close button)."""
+    done = []
+    for _ in range(rounds):
+        rc, out = pw(session, "eval", OVERLAY_JS)
+        res = extract_json_array(out or "")
+        if not isinstance(res, list) or len(res) < 2 or not res[0]:
+            break
+        if res[1]:
+            done.append(str(res[1]))
+        else:
+            pw(session, "press", "Escape")
+            done.append("Escape")
+        time.sleep(max(0.8, settle))
+        if done[-1] == "Escape" and len(done) > 1 and done[-2] == "Escape":
+            break                               # Escape does not close it: give up quietly
+    return done
 
 
 AUTH_KEY_RE = re.compile(r"(token|auth|session|jwt|sid|access|bearer|login|user)", re.I)
@@ -2699,6 +2842,7 @@ def cmd_restore(args):
         # goto does not reload, so open panels and stale views would survive. Reload.
         pw(session, "reload")
     time.sleep(settle * 1.5)
+    closed = dismiss_overlays(session, settle)
     pw(session, "requests", "--clear")
     for step in plan["replay"]:
         take_snapshot(session, cur)
@@ -2753,10 +2897,220 @@ def cmd_restore(args):
     if not authed:
         print("SESSION_LOST during restore -> `session --event lost`, `relogin`, then `restore` again")
         return
+    if closed:
+        print(f"OVERLAY closed after load: {', '.join(closed)}")
+        if "Escape" not in closed:
+            persist_overlay_dismissal(session, out)
     if refreshed:
         print(f"NOTE {refreshed} new control(s) appeared on this screen and were added to the crawl")
     print(f"{how if ok else 'MISMATCH'} {args.to} similarity={j:.2f} via anchor {plan['anchor_state']} "
           f"+ {len(plan['replay'])} replay step(s). SNAPSHOT {cur}")
+
+
+def persist_overlay_dismissal(session, out):
+    """The app usually remembers a dismissed overlay in a cookie or storage entry: save the
+    logged-in browser state again so `relogin` does not bring the overlay back."""
+    auth = os.path.join(out, "auth.json")
+    if os.path.exists(auth):
+        pw(session, "state-save", auth)
+
+
+def overlay_session(args):
+    try:
+        with Store(args.out).locked(write=False) as S0:
+            return S0.m["session"], S0.m["settle"]
+    except SystemExit:
+        return (os.environ.get("ARTEX_CRAWL_SESSION") or "default"), 1.0
+
+
+def cmd_overlay(args):
+    """Close a modal overlay that blocks the page (click intercepted, snapshot shows only a dialog)."""
+    session, settle = overlay_session(args)
+    closed = dismiss_overlays(session, settle)
+    if not closed:
+        print("NO_OVERLAY no modal dialog is open")
+        return
+    print(f"OVERLAY closed: {', '.join(closed)}")
+    if os.path.exists(os.path.join(os.path.abspath(args.out), "state.json")):
+        take_snapshot(session, os.path.join(os.path.abspath(args.out), "snaps", "current.yaml"))
+        if "Escape" not in closed:
+            persist_overlay_dismissal(session, os.path.abspath(args.out))
+        print("snaps/current.yaml refreshed; take new refs from it")
+
+
+def cmd_step(args):
+    """Loop steps 1-3 in one call: next -> (relogin) -> restore or direct -> fresh locate."""
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        cmd_next(argparse.Namespace(out=args.out, at=None))
+    line = buf.getvalue().strip()
+    print(f"NEXT {line}")
+    try:
+        nx = json.loads(line.splitlines()[-1])
+    except (ValueError, IndexError):
+        return
+    if nx.get("cmd") != "ACT":
+        return
+    act = nx["action"]
+    with Store(args.out).locked(write=False) as S0:
+        session, settle, out = S0.m["session"], S0.m["settle"], S0.out
+    cur = os.path.join(out, "snaps", "current.yaml")
+    if "RELOGIN_FIRST" in (nx.get("flags") or []):
+        print("RELOGIN", end=" ")
+        cmd_relogin(argparse.Namespace(out=args.out))
+    if not nx.get("at_ok"):
+        if nx.get("direct"):
+            pw(session, "goto", nx["direct"])
+            time.sleep(settle)
+            print(f"DIRECT opened {nx['direct']}: skip execute, run `CS harvest --action {act}` now")
+            return
+        print("RESTORE", end=" ")
+        cmd_restore(argparse.Namespace(out=args.out, to=nx["state"], action=act))
+    else:
+        take_snapshot(session, cur)             # the page may have changed since the last harvest
+    print("LOCATE", end=" ")
+    buf = io.StringIO()
+    with redirect_stdout(buf):
+        cmd_locate(argparse.Namespace(out=args.out, action=act, snapshot=cur))
+    loc = buf.getvalue().strip()
+    if loc.startswith("NOTFOUND") and nx.get("at_ok"):
+        loc += (f"  (page drifted from {nx['state']}? `CS restore --to {nx['state']} --action {act}`"
+                f" then `CS locate`; otherwise diagnose per section 5)")
+    print(loc)
+
+
+AUTO_KINDS = ("click", "nav", "paginate")
+AUTO_STOP_RE = re.compile(r"^(SESSION (LOST|ENDED|ANON)|ERROR|DIALOG_OPEN|WARN_NO_REQUEST)", re.M)
+
+
+def _captured(fn, ns):
+    """Run a ledger command, capture its stdout; on die() print what it said and stop."""
+    buf = io.StringIO()
+    try:
+        with redirect_stdout(buf):
+            fn(ns)
+    except SystemExit:
+        sys.stdout.write(buf.getvalue())
+        raise
+    return buf.getvalue().strip()
+
+
+def auto_blocker(S, nx):
+    """Why an action needs the agent's judgment (None = the autopilot may run it)."""
+    a = S.d["actions"].get(nx.get("action")) or {}
+    if nx.get("kind") not in AUTO_KINDS:
+        return f"kind {nx.get('kind')}"
+    if nx.get("hint"):
+        return "has a hint: " + nx["hint"][:80]
+    if set(nx.get("flags") or []) - {"RELOGIN_FIRST"}:
+        return "flags " + ",".join(nx["flags"])
+    if nx.get("flow") or a.get("flow"):
+        return "inside a flow"
+    st = S.d["states"].get(a.get("state")) or {}
+    parent = S.d["actions"].get(st.get("parent_action") or "") or {}
+    if parent.get("kind") == "low":
+        return "screen opened by a low-value control (language/theme menu)"
+    return None
+
+
+def cmd_auto(args):
+    """Autopilot for plain clicks and links: next -> restore/direct -> locate -> click ->
+    harvest, repeated, with no agent turn in between. Hands the action back (`HANDOFF`)
+    as soon as anything needs judgment: forms, flows, edits/deletes, hints, NOTFOUND,
+    MISMATCH, a lost session, a dialog. Then the agent continues exactly like after
+    `CS step` and runs `CS auto` again when that action is harvested."""
+    done = 0
+    while done < args.max:
+        line = _captured(cmd_next, argparse.Namespace(out=args.out, at=None))
+        try:
+            nx = json.loads(line.splitlines()[-1])
+        except (ValueError, IndexError):
+            print(f"NEXT {line}")
+            return
+        if nx.get("cmd") != "ACT":
+            print(f"NEXT {line}")
+            print(f"AUTO stopped after {done} action(s): next is {nx.get('cmd')}.")
+            return
+        act = nx["action"]
+        with Store(args.out).locked(write=False) as S0:
+            why = auto_blocker(S0, nx)
+            session, settle, out = S0.m["session"], S0.m["settle"], S0.out
+        cur = os.path.join(out, "snaps", "current.yaml")
+
+        def handoff(reason, extra=""):
+            print(f"NEXT {line}")
+            if extra:
+                print(extra)
+            print(f"HANDOFF {act} after {done} auto action(s): {reason}. This action is yours: "
+                  f"continue from the loop step that matches the output above (execute, then "
+                  f"`CS harvest --action {act}`), then run `CS auto` again.")
+
+        if why:
+            # same output as `CS step`, so the agent goes straight to execute
+            if "RELOGIN_FIRST" in (nx.get("flags") or []):
+                print("RELOGIN " + _captured(cmd_relogin, argparse.Namespace(out=args.out)))
+            if not nx.get("at_ok"):
+                if nx.get("direct"):
+                    pw(session, "goto", nx["direct"])
+                    time.sleep(settle)
+                    closed = dismiss_overlays(session, settle)
+                    handoff(why, f"DIRECT opened {nx['direct']}" + (f" (OVERLAY closed: {', '.join(closed)})" if closed else "")
+                            + f": skip execute, run `CS harvest --action {act}` now")
+                    return
+                r = _captured(cmd_restore, argparse.Namespace(out=args.out, to=nx["state"], action=act))
+                if not r.startswith("MATCH"):
+                    handoff(why, "RESTORE " + r)
+                    return
+            else:
+                take_snapshot(session, cur)
+            handoff(why, "LOCATE " + _captured(cmd_locate, argparse.Namespace(out=args.out, action=act, snapshot=cur)))
+            return
+        if "RELOGIN_FIRST" in (nx.get("flags") or []):
+            r = _captured(cmd_relogin, argparse.Namespace(out=args.out))
+            if not r.startswith("RESTORED"):
+                handoff("relogin did not restore the session", "RELOGIN " + r)
+                return
+        if not nx.get("at_ok") and nx.get("direct"):
+            pw(session, "goto", nx["direct"])
+            time.sleep(settle)
+            dismiss_overlays(session, settle)
+            how = "direct"
+        else:
+            if not nx.get("at_ok"):
+                r = _captured(cmd_restore, argparse.Namespace(out=args.out, to=nx["state"], action=act))
+                if not r.startswith("MATCH"):
+                    handoff("restore did not match", "RESTORE " + r)
+                    return
+            else:
+                take_snapshot(session, cur)
+            loc = _captured(cmd_locate, argparse.Namespace(out=args.out, action=act, snapshot=cur))
+            first = loc.splitlines()[0] if loc else ""
+            mref = re.match(r"REF (\S+)(?: candidates=\d+)?$", first)
+            if not mref:
+                handoff("locate did not give a clickable ref", "LOCATE " + loc)
+                return
+            ref = mref.group(1)
+            rc, res = pw(session, "click", ref)
+            if rc != 0 and INTERCEPT_RE.search(res or ""):
+                if dismiss_overlays(session, settle):
+                    rc, res = pw(session, "click", ref)
+            if rc != 0:
+                tail = " ".join((res or "").split())[:300]
+                handoff("the click failed", f"LOCATE REF {ref}\nCLICK_FAILED {tail}")
+                return
+            how = f"click {ref}"
+        h = _captured(cmd_harvest, argparse.Namespace(out=args.out, action=act, settle=None, no_dom_scan=False))
+        done += 1
+        res_line = next((l for l in h.splitlines() if l.startswith("RESULT")), "RESULT ?")
+        new_apis = [l.strip() for l in h.splitlines() if l.strip().startswith("+ NEW")]
+        print(f"AUTO {act} {nx.get('kind')} {nx.get('role')} \"{(nx.get('name') or '')[:50]}\" ({how}) -> "
+              f"{res_line[7:]}" + (f" | {'; '.join(x[6:] for x in new_apis)}" if new_apis else ""))
+        if AUTO_STOP_RE.search(h):
+            print(h)
+            print(f"AUTO stopped after {done} action(s): react to the harvest output above "
+                  f"(SKILL.md 3.2), then run `CS auto` again.")
+            return
+    print(f"AUTO paused after {done} action(s) (--max {args.max}): run `CS auto` again.")
 
 
 def cmd_relogin(args):
@@ -2771,6 +3125,9 @@ def cmd_relogin(args):
     pw(session, "state-load", auth)
     pw(session, "goto", target)
     time.sleep(settle * 1.5)
+    closed = dismiss_overlays(session, settle)
+    if closed:
+        print(f"OVERLAY closed after load: {', '.join(closed)}")
     cur = os.path.join(out, "snaps", "current.yaml")
     take_snapshot(session, cur)
     url = current_url(session) or target
@@ -2781,6 +3138,8 @@ def cmd_relogin(args):
         if ok:
             S1.d["counters"]["relogin_ok"] += 1
             S1.event("session_restored", how="state-load")
+    if ok and closed and "Escape" not in closed:
+        persist_overlay_dismissal(session, out)
     guard_sync(out, force=True)  # the write guard must survive a re-login
     print("RESTORED (state-load). Continue with `next`." if ok else
           "NEED_LOGIN saved state is no longer valid: log in through the UI with ACCOUNT, "
@@ -2836,7 +3195,7 @@ def build_inventory(d, m):
         base = (d["states"].get(a["state"]) or {}).get("url") or m["target"]
         full = href if re.match(r"^https?://", href) else urljoin(base, href)
         sch, host, path, query, frag = url_parts(full)
-        if not host_in_scope(host, m["scope"]) or STATIC_EXT_RE.search(path):
+        if not host_in_scope(host, m["scope"]) or is_static(path):
             continue
         key, tp = api_key("GET", full)
         if ("GET", tp) in have:
@@ -3232,6 +3591,16 @@ def main():
 
     s = sp.add_parser("relogin", help="restore the session from auth.json")
     s.set_defaults(fn=cmd_relogin)
+
+    s = sp.add_parser("step", help="loop steps 1-3 in one call: next, relogin/restore/direct, fresh locate")
+    s.set_defaults(fn=cmd_step)
+
+    s = sp.add_parser("auto", help="autopilot plain clicks/links until something needs judgment (HANDOFF)")
+    s.add_argument("--max", type=int, default=25)
+    s.set_defaults(fn=cmd_auto)
+
+    s = sp.add_parser("overlay", help="close a modal overlay that blocks the page (its own close button)")
+    s.set_defaults(fn=cmd_overlay)
 
     s = sp.add_parser("authcheck"); s.add_argument("--snapshot", required=True); s.add_argument("--url", required=True)
     s.set_defaults(fn=cmd_authcheck)
