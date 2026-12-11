@@ -48,5 +48,9 @@ class Page extends EventEmitter {
   const flood=new Page();flood.getByRole=()=>({click:async()=>{for(let i=0;i<210;i++) flood.emit('request',request(origin+'/api/'+i));}});const f=await click(flood);assert.equal(f.requests.length,200);assert.equal(f.dropped_requests,10);
   console.log('PASS: bounded request buffer');
   for (const [args,e] of [[['--type','navigate','--path','//outside.invalid'],env],[['--type','click','--role','textbox','--name','Password'],env],[['--type','navigate','--path','/x?token=secret'],env],[['--type','navigate','--path','/x'],{...env,ARTEX_CRAWL_SESSION:''}],[['--type','navigate','--path','/x'],{...env,ARTEX_CRAWL_PROXY:'http://localhost:8080'}]]) assert.throws(()=>build(args,e));
+  // Any registered origin (port, HTTPS) is accepted; non-canonical origins are not.
+  const gen=(o)=>execFileSync('python3',[helper,'--action-id',(++serial).toString(16).padStart(32,'0'),'--origin',o,'--type','navigate','--path','/x'],{cwd:tmp,env,stdio:['ignore','pipe','pipe']});
+  for (const o of ['http://host.docker.internal:3000','https://automationexercise.com','http://host.docker.internal:5000','https://lab.example.test:8443']) gen(o);
+  for (const o of ['http://host.docker.internal:3000/','https://automationexercise.com:443','http://USER@host:3000','ftp://host','http://host.docker.internal:3000/login','http://Host.docker.internal:3000','http://host:0']) assert.throws(()=>gen(o));
   console.log('PASS: generator rejects invalid inputs');
 })().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>fs.rmSync(tmp,{recursive:true,force:true}));

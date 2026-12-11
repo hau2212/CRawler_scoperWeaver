@@ -83,6 +83,31 @@ TEMPLATE = r'''async page => {
 }'''
 
 
+HOST_LABEL = re.compile(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?')
+
+
+def canonical_origin(origin):
+    """The registered target origin of the task: http(s)://host[:port], lower-case
+    host, no default port, no userinfo/path/query/fragment. Any port and HTTPS
+    are allowed (the managed proxy enforces the project scope); earlier versions
+    only accepted http://host.docker.internal:5000 or 5100-5199."""
+    if not isinstance(origin, str) or len(origin) > 300:
+        return False
+    try:
+        u = urlsplit(origin)
+        port = u.port
+    except ValueError:
+        return False
+    if u.scheme not in ('http', 'https') or u.username or u.password or u.path or u.query or u.fragment:
+        return False
+    host = u.hostname or ''
+    if not host or host != host.lower() or not all(HOST_LABEL.fullmatch(x) for x in host.split('.')):
+        return False
+    if port is not None and (port == {'http': 80, 'https': 443}[u.scheme] or not 0 < port < 65536):
+        return False
+    return origin == f"{u.scheme}://{host}" + (f":{port}" if port is not None else '')
+
+
 def generate(action_id, origin, session, proxy, kind, role=None, name=None, path=None):
     if not re.fullmatch(r'[0-9a-f]{32}', action_id):
         raise ValueError('invalid action ID')
@@ -90,8 +115,8 @@ def generate(action_id, origin, session, proxy, kind, role=None, name=None, path
         raise ValueError('invalid assigned browser session')
     if not re.fullmatch(r'http://host\.docker\.internal:(808[1-9]|80[9][0-9]|81[0-7][0-9]|8180)', proxy):
         raise ValueError('invalid assigned proxy')
-    if not re.fullmatch(r'http://host\.docker\.internal:(5000|51[0-9]{2})', origin):
-        raise ValueError('invalid approved lab origin')
+    if not canonical_origin(origin):
+        raise ValueError('invalid approved target origin')
     cfg = dict(action_id=action_id, origin=origin, browser_session=session, action_type=kind)
     if kind == 'click':
         if role not in ('button', 'link', 'tab', 'menuitem') or not name or len(name) > 160 or any(ord(c)<32 or ord(c)==127 for c in name) or path is not None:

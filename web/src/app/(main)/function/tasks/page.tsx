@@ -3271,6 +3271,12 @@ function CreateTaskSheet({
         const role = row.role_tag;
         const port = row.proxy_port;
         const target = row.target_url;
+        // Optional real login username/email given when the proxy was started
+        // (opctl proxy --account admin@juice-sh.op:admin); pre-fills "Login username".
+        const login = typeof row.login_username === "string" && row.login_username.length > 0 &&
+          row.login_username.length <= 256 &&
+          Array.from(row.login_username).every((ch) => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127)
+          ? row.login_username : "";
         
 const validDynamicTarget = (value: string): boolean => {
   try {
@@ -3311,7 +3317,7 @@ const validDynamicTarget = (value: string): boolean => {
             typeof target !== "string" || !validDynamicTarget(target)) {
           throw new Error("Invalid session or unsupported HTTP/HTTPS origin");
         }
-        return { session, project, account, role, port, target: target.replace(/\/$/, ""), username: account, password: "" };
+        return { session, project, account, role, port, target: target.replace(/\/$/, ""), username: login || account, password: "" };
       });
       if (new Set(rows.map((r) => r.session)).size !== rows.length ||
           new Set(rows.map((r) => r.port)).size !== rows.length ||
@@ -3347,10 +3353,10 @@ const validDynamicTarget = (value: string): boolean => {
         name: `V7-CRAWL-${row.account}-${row.role}`,
         categoryId: categoryID,
         description: `Authorized project API discovery for ${row.account} (${row.role}). Use the assigned managed proxy and browser session. Follow the operator context below only within the registered scope and existing crawling restrictions.\n\nOperator description:\n${crawlDescription.trim()}`,
-        goal: `Perform authorized authenticated API discovery at ${crawlTarget}. Use only the assigned test account, Playwright browser session and ARTEX_CRAWL_PROXY. Log in normally and verify the authenticated account and role. Explore accessible UI menus, pages, tabs and functions. Follow the write policy the managed proxy reports (read_only: do not create, change or delete data; lab_full: disposable lab, writes and deletes allowed). Observe only HTTP/HTTPS requests from this assigned account, role and current run; exclude old or unverified traffic. Deduplicate API endpoints by method and path. Do not guess endpoints, bypass access controls, exploit vulnerabilities or register new accounts. Record observed API evidence using the ARTEX tools. Review unvisited safe UI elements before finishing. Close only the assigned browser session and summarize coverage limitations.`,
+        goal: `Run the api-recon skill end to end for this account: load skills/api-recon/SKILL.md, follow section 1.1 (ARTEX managed crawl) exactly - start with "crawlstate.py managed", use the RUN_ID and OUT it prints, drive the browser only through "crawlstate.py pw" - and keep calling the ledger (next / harvest / done) until it reports phase done. Target: ${crawlTarget}. Use only the assigned test account, browser session and ARTEX_CRAWL_PROXY. Follow the write policy the managed proxy reports (read_only: do not create, change or delete data; lab_full: disposable lab, writes and deletes allowed, never the account in use). Do not guess endpoints, call the target directly, bypass access controls, exploit vulnerabilities or register new accounts. Finish with the ledger report and api_list.xlsx in OUT and summarize coverage limitations.`,
         llmProfileIds: llmProfileIDs.map(Number),
         llmRotate,
-        seedFirstIntent: false,
+        seedFirstIntent: true,
         coverageEnabled: true,
         crawlSessionId: row.session,
         credentials: [{ domain: new URL(crawlTarget).hostname, username: row.username.trim(), password: row.password, note: `Authorized project ${row.role} account` }],
@@ -3512,7 +3518,7 @@ const validDynamicTarget = (value: string): boolean => {
                     <Input id={`crawl-username-${row.session}`} type="text" autoComplete="off" maxLength={256}
                       value={row.username} disabled={creating || crawlResults.length > 0}
                       onChange={(e) => setCrawlAccounts((prev) => prev.map((item) => item.session === row.session ? { ...item, username: e.target.value } : item))} />
-                    <p className="text-muted-foreground text-xs">The username or email the agent types on the login page. Defaults to the account tag; change it if the real login differs.</p>
+                    <p className="text-muted-foreground text-xs">The username or email the agent types on the login page. Pre-filled from the proxy manifest (the login given when the proxy was started, otherwise the account tag); change it if the real login differs.</p>
                     <Label htmlFor={`crawl-password-${row.session}`}>Test password</Label>
                     <Input id={`crawl-password-${row.session}`} type="password" autoComplete="new-password"
                       value={row.password} disabled={creating || crawlResults.length > 0}

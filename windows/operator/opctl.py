@@ -266,10 +266,15 @@ def cmd_proxy(args):
         target = canonical_target(args.target)
         accounts = []
         for item in args.account or []:
-            tag, _, role = item.partition(":")
+            # ACCOUNT:ROLE where ACCOUNT is a tag (admin01) or the real login
+            # username / email (admin@juice-sh.op); the role is the last segment.
+            if ":" in item:
+                tag, _, role = item.rpartition(":")
+            else:
+                tag, role = item, ""
             accounts.append((tag.strip(), role.strip() or "user"))
         if not 1 <= len(accounts) <= 2:
-            fail("give 1 or 2 --account TAG:ROLE")
+            fail("give 1 or 2 --account ACCOUNT:ROLE (ACCOUNT = tag or login username/email)")
         answers = [args.project, target, str(len(accounts))]
         for tag, role in accounts:
             answers += [tag, role]
@@ -344,6 +349,7 @@ def batches():
                 "session_id": s.get("session_id"),
                 "project_id": s.get("project_id"),
                 "account_tag": s.get("account_tag"),
+                "login_username": s.get("login_username"),
                 "role_tag": s.get("role_tag"),
                 "proxy_url": s.get("proxy_url"),
                 "target_url": s.get("target_url"),
@@ -382,7 +388,8 @@ def cmd_status(args):
         for s in r["sessions"]:
             say(f"   {s['account_tag']:<14} {s['role_tag']:<10} {s['proxy_url']:<32} "
                 f"proxy={'UP' if s['proxy_alive'] else 'down'} "
-                f"registered={'yes' if s['registered'] else 'no'}  {s['target_url']}")
+                f"registered={'yes' if s['registered'] else 'no'}  {s['target_url']}"
+                + (f"  login={s['login_username']}" if s.get("login_username") else ""))
 
 
 def cmd_manifest(args):
@@ -531,7 +538,9 @@ def main():
     p = sub.add_parser("proxy")
     p.add_argument("--project")
     p.add_argument("--target")
-    p.add_argument("--account", action="append", help="TAG:ROLE (1 or 2)")
+    p.add_argument("--account", action="append",
+                   help="ACCOUNT:ROLE (1 or 2). ACCOUNT = a tag (admin01) or the login "
+                        "username/email (admin@juice-sh.op), which then pre-fills the crawl form")
     p = sub.add_parser("stop")
     p.add_argument("--batch")
     p = sub.add_parser("status")

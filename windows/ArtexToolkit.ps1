@@ -97,6 +97,8 @@ $Script:WebUrl         = 'http://localhost:8787'
 $Script:OpPy           = '/opt/crawler-poc/.venv/bin/python'
 $Script:OpCtl          = '/opt/operator/opctl.py'
 $Script:IdentRe        = '^[A-Za-z0-9_-]{1,128}$'
+# Account in menu 7: a tag or the real login username/email (no spaces, quotes, ':' or shell characters).
+$Script:AccountRe      = '^[A-Za-z0-9_.@+-]{1,256}$'
 $Script:LogFile        = $null
 $Script:Cfg            = $null
 $Script:LastCode       = 0
@@ -978,8 +980,8 @@ function Start-ProxyBatch {
     $n = [int](Read-Value 'Số tài khoản (1 hoặc 2)' '2' '^[12]$' 'Nhập 1 hoặc 2')
     $accts = @()
     for ($i = 1; $i -le $n; $i++) {
-        Write-Host "  Tài khoản $i (tag chỉ là nhãn; username/mật khẩu đăng nhập thật nhập trên web khi tạo task):"
-        $tag = Read-Value '    Account tag' $(if ($i -eq 1) { 'admin01' } else { 'user01' }) $Script:IdentRe 'Chỉ chữ, số, _ và -'
+        Write-Host "  Tài khoản $i (nhập username/email đăng nhập thật để form tạo task tự điền; mật khẩu nhập trên web):"
+        $tag = Read-Value '    Account (username/email đăng nhập hoặc tag)' $(if ($i -eq 1) { 'admin01' } else { 'user01' }) $Script:AccountRe 'Chữ, số và . @ + _ - (không dấu cách, không dấu :)'
         $role = Read-Value '    Role tag' $(if ($i -eq 1) { 'admin' } else { 'user' }) $Script:IdentRe 'Chỉ chữ, số, _ và -'
         $accts += "${tag}:${role}"
     }
@@ -1053,8 +1055,8 @@ function Show-TaskGuide {
         '      and page read-only, record each API (method + path) with evidence."',
         '5. "Registered session manifest": chọn file trong workspace\manifests:',
         ('     ' + $(if ($latest) { $latest.FullName } else { '(chưa có - chạy mục 7 rồi mục 8)' })),
-        '6. Với từng tài khoản: "Login username" (mặc định = account tag, sửa thành email/username thật nếu khác)',
-        '   và "Test password". Juice Shop lab: admin01 -> admin@juice-sh.op.',
+        '6. Với từng tài khoản: "Login username" đã tự điền nếu ở mục 7 bạn nhập email/username thật',
+        '   (nếu nhập tag như admin01 thì sửa lại); điền "Test password".',
         '7. Chọn LLM config chain, tick xác nhận được phép crawl -> Create.',
         '8. Mỗi tài khoản = 1 task. Theo dõi tiến độ, traffic (Traffic) và kết quả trong task.',
         'Lưu ý: giữ proxy chạy (mục 10 kiểm tra UP) trong suốt thời gian task chạy.'

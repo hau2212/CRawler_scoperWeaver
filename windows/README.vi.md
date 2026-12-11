@@ -69,8 +69,11 @@ Lưu ý khi tải file từ Internet/Zalo/email:
 - Sau mỗi batch chạy `8` để register; manifest `sessions.json` gồm các session đã register.
 - Cổng cấp lần lượt trong dải **8081-8120 (tối đa 40 tài khoản)**. Cổng đã cấp **không dùng lại**,
   kể cả khi đã dừng proxy (`18`), cho tới khi xoá sạch bằng `16`.
-- Tag tài khoản (vd `admin01`) chỉ là nhãn để ARTEX phân biệt traffic. Tên đăng nhập thật nhập ở
-  web (xem bên dưới), không bắt buộc trùng tag.
+- Ô **Account** nhận **tag** (vd `admin01`) hoặc **username/email đăng nhập thật**
+  (vd `admin@juice-sh.op`). Nhập email thì proxy tự tạo tag nội bộ (`admin-juice-sh-op`) để gắn
+  vào traffic, còn email được ghi vào manifest và **tự điền ô Login username** khi tạo task.
+  Mật khẩu vẫn chỉ nhập trên web. Dòng lệnh tương đương:
+  `opctl proxy ... --account admin@juice-sh.op:admin`.
 
 ## Tạo task API Crawling trên web
 

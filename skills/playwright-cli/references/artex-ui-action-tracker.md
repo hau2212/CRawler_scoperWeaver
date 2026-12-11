@@ -1,6 +1,7 @@
 # Managed UI action observation (V6.4.4A)
 
-Use only when `record_ui_action` is available, for authorized local-lab tasks.
+Use only when `record_ui_action` is available, for authorized managed-crawl tasks.
+`--origin` is the task's registered target origin (any port, HTTP or HTTPS, no path).
 This helper observes one action, not a crawler or a verified correlation tool.
 It is optional for click and navigation. Keep existing managed proxy/browser
 initialization and restrictions. Never use it to repeat an action already done.

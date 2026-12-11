@@ -92,15 +92,40 @@ def allocate_port(used_ports):
     raise RuntimeError("No unused proxy ports available")
 
 
-def valid_lab_target(value):
-    # Explicit local lab origins only; exclude other services and HTTPS.
-    return isinstance(value, str) and re.fullmatch(
-        r"http://host\.docker\.internal:(5000|51[0-9]{2})/?", value
-    ) is not None
-
-
 def valid_tag(value):
     return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_-]{1,128}", value) is not None
+
+
+LOGIN_MAX = 256
+
+
+def valid_login(value):
+    """A login username as typed on the target's login form (often an email).
+    Printable, no control characters, at most 256 characters."""
+    return (isinstance(value, str) and 0 < len(value) <= LOGIN_MAX and value == value.strip()
+            and value.isprintable())
+
+
+def tag_for_login(login, taken):
+    """Derive the internal account tag (header / registry / traffic identifier, which
+    stays [A-Za-z0-9_-]) from a login username: admin@juice-sh.op -> admin-juice-sh-op."""
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", login).strip("-_")[:60] or "account"
+    tag, n = base, 2
+    while tag in taken:
+        tag, n = f"{base}-{n}", n + 1
+    return tag
+
+
+def parse_account(value, taken=()):
+    """'admin01' -> ('admin01', None); 'admin@juice-sh.op' -> ('admin-juice-sh-op',
+    'admin@juice-sh.op'). The login is carried to the session manifest so the crawl
+    form fills the real login username by itself."""
+    value = (value or "").strip()
+    if valid_tag(value):
+        return value, None
+    if not valid_login(value):
+        raise ValueError("Invalid account (tag or login username, max 256 printable characters)")
+    return tag_for_login(value, set(taken)), value
 
 
 class ProxyManager:
@@ -131,7 +156,8 @@ class ProxyManager:
         project_id,
         target_url,
         account_tag,
-        role_tag
+        role_tag,
+        login_username=None
     ):
         if not valid_tag(project_id) or not valid_dynamic_target(target_url):
             raise ValueError("Invalid project or canonical HTTP/HTTPS origin")
@@ -141,6 +167,9 @@ class ProxyManager:
 
         if not valid_tag(role_tag):
             raise ValueError("Invalid role tag")
+
+        if login_username is not None and not valid_login(login_username):
+            raise ValueError("Invalid login username")
 
         validate_project_target(project_id, target_url)
 
@@ -157,6 +186,9 @@ class ProxyManager:
             "role_tag": role_tag,
             "proxy_port": port
         }
+        if login_username:
+            # Not a secret, never sent to the target: only pre-fills the crawl form.
+            config["login_username"] = login_username
 
         # Secret file is separate from JSON and the exported manifest.
         generate_key(self.config_dir, session_id)
@@ -301,18 +333,26 @@ def main():
     for i in range(count):
         print(f"\nAccount {i + 1}")
 
-        account_tag = input("Account Tag: ").strip()
+        entered = input("Account (tag or login username/email): ").strip()
         role_tag = input("Role Tag: ").strip()
 
-        if not valid_tag(account_tag) or not valid_tag(role_tag):
+        account_tag, login_username = parse_account(
+            entered, [a["account_tag"] for a in accounts]
+        )
+
+        if not valid_tag(role_tag):
             raise ValueError("Invalid account or role")
 
         if any(a["account_tag"] == account_tag for a in accounts):
             raise ValueError("Duplicate account tag")
 
+        if login_username:
+            print(f"  login username: {login_username}  (internal tag: {account_tag})")
+
         accounts.append({
             "account_tag": account_tag,
-            "role_tag": role_tag
+            "role_tag": role_tag,
+            "login_username": login_username
         })
 
     print("\nTarget:", target_url)
@@ -337,7 +377,8 @@ def main():
                 project_id=project_id,
                 target_url=target_url,
                 account_tag=account["account_tag"],
-                role_tag=account["role_tag"]
+                role_tag=account["role_tag"],
+                login_username=account["login_username"]
             )
 
             sessions.append(session)
@@ -358,6 +399,7 @@ def main():
                 f"{session['account_tag']:15} "
                 f"{session['role_tag']:12} "
                 f"{session['proxy_url']}"
+                + (f"  login={session['login_username']}" if session.get("login_username") else "")
             )
 
         print("\nSession manifest:", manifest)
