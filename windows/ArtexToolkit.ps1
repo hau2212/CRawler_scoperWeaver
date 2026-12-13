@@ -83,7 +83,7 @@ $Script:FontResult = ''
 Set-VietnameseConsoleFont
 
 # ------------------------------------------------------------------ constants
-$Script:ToolkitVersion = '1.1.0'
+$Script:ToolkitVersion = '1.1.1'
 $Script:RepoUrl        = 'https://github.com/hau2212/CRawler_scoperWeaver.git'
 $Script:RepoZip        = 'https://codeload.github.com/hau2212/CRawler_scoperWeaver/zip/refs/heads/{0}'
 $Script:DefaultBranch  = 'artex-final-demo'
@@ -298,6 +298,31 @@ function Save-Config {
 
 function Get-Ws { return (Get-Config).WorkspaceRoot }
 function Get-RepoDir { return (Join-Path (Get-Ws) 'repo') }
+
+# The repo is cloned with --single-branch, so remote.origin.fetch only maps the branch it
+# was cloned from. "git fetch origin <other>" then leaves origin/<other> missing or stale and
+# "merge --ff-only origin/<other>" fails or silently does nothing. Fetch with an explicit
+# refspec and keep the branch in the remote's fetch list.
+function Update-RepoBranch {
+    param([string]$Git, [string]$Repo, [string]$Branch)
+    $spec = "+refs/heads/${Branch}:refs/remotes/origin/${Branch}"
+    if ((Invoke-Native $Git @('-C', $Repo, 'fetch', 'origin', $spec)) -ne 0) { throw "git fetch nhánh $Branch thất bại (mạng, hoặc nhánh không tồn tại trên origin)." }
+    # Only after a successful fetch, so a mistyped Branch leaves no broken refspec behind.
+    $specs = @(Get-NativeOutput $Git @('-C', $Repo, 'config', '--get-all', 'remote.origin.fetch'))
+    if (($specs -notcontains $spec) -and ($specs -notcontains '+refs/heads/*:refs/remotes/origin/*')) {
+        [void](Invoke-Native $Git @('-C', $Repo, 'remote', 'set-branches', '--add', 'origin', $Branch))
+    }
+}
+
+# Check out the configured branch, creating a local tracking branch the first time.
+function Switch-RepoBranch {
+    param([string]$Git, [string]$Repo, [string]$Branch)
+    $cur = [string](Get-NativeOutput $Git @('-C', $Repo, 'rev-parse', '--abbrev-ref', 'HEAD'))
+    if ($cur.Trim() -eq $Branch) { return }
+    [void](Get-NativeOutput $Git @('-C', $Repo, 'show-ref', '--verify', '--quiet', "refs/heads/$Branch"))
+    $a = if ($Script:LastCode -eq 0) { @('-C', $Repo, 'checkout', $Branch) } else { @('-C', $Repo, 'checkout', '-b', $Branch, '--track', "origin/$Branch") }
+    if ((Invoke-Native $Git $a) -ne 0) { throw "Không chuyển được repo sang nhánh $Branch." }
+}
 
 # ------------------------------------------------------------------ environment detection
 function Update-PathEnv {
@@ -533,7 +558,7 @@ function Select-Workspace {
     elseif ($Resume -or $Action) { $ws = $def } else {
         Write-Host ''
         Write-Host 'Workspace = thư mục chung chứa mọi thứ của toolkit + ARTEX:' -ForegroundColor Cyan
-        Write-Host '   repo\       mã nguồn ARTEX (nhánh artex-final-demo)'
+        Write-Host ('   repo\       mã nguồn ARTEX (nhánh {0})' -f $cfg.Branch)
         Write-Host '   manifests\  file sessions.json đã register (để upload khi tạo task)'
         Write-Host '   backups\    bản sao lưu dữ liệu'
         Write-Host '   logs\       nhật ký audit của toolkit'
@@ -609,7 +634,7 @@ function Invoke-FullInstall {
         if (Test-Winget) { 'đã kích hoạt winget' } else { 'SKIP: không có winget, sẽ dùng bộ cài tải trực tiếp' }
     })
 
-    [void](Invoke-Step 4 $T 'Cài Git' 'Cần git để tải mã nguồn nhánh artex-final-demo và cập nhật sau này.' {
+    [void](Invoke-Step 4 $T 'Cài Git' "Cần git để tải mã nguồn nhánh $($cfg.Branch) và cập nhật sau này." {
         if (Get-GitExe) { return ('SKIP: đã có ' + (Get-GitExe)) }
         $ok = Install-WithWinget 'Git.Git' 'Git'
         if (-not (Get-GitExe)) {
@@ -692,7 +717,7 @@ function Invoke-FullInstall {
         "Docker $sv, Compose $cv"
     })
 
-    [void](Invoke-Step 8 $T "Tải mã nguồn (git clone/pull nhánh $($cfg.Branch))" 'Lấy đúng code ARTEX V7 + skill api-recon v2.6 + overlay Windows.' {
+    [void](Invoke-Step 8 $T "Tải mã nguồn (git clone/pull nhánh $($cfg.Branch))" 'Lấy đúng code ARTEX V7 + skill api-recon + overlay Windows của nhánh đã chọn.' {
         $repo = Get-RepoDir
         $git = Get-GitExe
         if ($wantDefender -and -not $cfg.InstalledByToolkit.DefenderExclusion) {
@@ -704,9 +729,9 @@ function Invoke-FullInstall {
             [void](Invoke-Native $git @('-C', $repo, 'config', 'core.autocrlf', 'false'))
             $dirty = Get-NativeOutput $git @('-C', $repo, 'status', '--porcelain', '--untracked-files=no')
             if ($dirty) { Say '    Repo có thay đổi cục bộ: chỉ fetch, không ghi đè.' 'WARN' }
-            if ((Invoke-Native $git @('-C', $repo, 'fetch', 'origin', $cfg.Branch)) -ne 0) { throw 'git fetch thất bại.' }
+            Update-RepoBranch $git $repo $cfg.Branch
             if (-not $dirty) {
-                [void](Invoke-Native $git @('-C', $repo, 'checkout', $cfg.Branch))
+                Switch-RepoBranch $git $repo $cfg.Branch
                 if ((Invoke-Native $git @('-C', $repo, 'merge', '--ff-only', "origin/$($cfg.Branch)")) -ne 0) { throw 'Không fast-forward được (repo lệch nhánh).' }
             }
         } elseif ($git) {
@@ -772,7 +797,7 @@ function Invoke-FullInstall {
         'các service đã được khởi động'
     })
 
-    [void](Invoke-Step 11 $T 'Kiểm tra sức khoẻ hệ thống' 'Xác nhận web lên, operator chạy, skill api-recon v2.6 và playwright-cli đúng bản trong container.' {
+    [void](Invoke-Step 11 $T 'Kiểm tra sức khoẻ hệ thống' 'Xác nhận web lên, operator chạy, skill api-recon trong container đúng bản của repo và có playwright-cli.' {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         while (-not (Test-Url "$($Script:WebUrl)/" 5)) {
             if ($sw.Elapsed.TotalSeconds -gt 240) { throw 'Web ARTEX không phản hồi sau 4 phút. Xem mục Logs -> artex.' }
@@ -780,8 +805,13 @@ function Invoke-FullInstall {
         }
         Say "    Web OK: $($Script:WebUrl)"
         Assert-StackRunning
-        $ver = Get-ComposeOutput @('exec', '-T', 'artex', 'sh', '-c', "grep -m1 '^VERSION' /app/skills/api-recon/scripts/crawlstate.py")
-        if ([string]$ver -notmatch '2\.6') { throw "Skill api-recon trong container không phải v2.6 ($ver)." }
+        # Compare with the VERSION line of the checked-out repo instead of a fixed number:
+        # a hard-coded '2\.6' rejected every later skill release (2.7, 2.10...).
+        $ver = ([string](Get-ComposeOutput @('exec', '-T', 'artex', 'sh', '-c', "grep -m1 '^VERSION' /app/skills/api-recon/scripts/crawlstate.py"))).Trim()
+        $repoSkill = Join-Path (Get-RepoDir) 'skills\api-recon\scripts\crawlstate.py'
+        $want = if (Test-Path -LiteralPath $repoSkill) { [string](Select-String -LiteralPath $repoSkill -Pattern '^VERSION' | Select-Object -First 1 | ForEach-Object { $_.Line.Trim() }) } else { '' }
+        if (-not $ver) { throw 'Không đọc được VERSION của skill api-recon trong container (/app/skills/api-recon/scripts/crawlstate.py).' }
+        if ($want -and $ver -ne $want) { throw "Skill api-recon trong container ($ver) khác bản trong repo ($want). Chạy lại mục 1 hoặc 12 để build lại." }
         Say "    Skill api-recon: $ver"
         $pw = Get-ComposeOutput @('exec', '-T', 'artex', 'playwright-cli', '--version')
         Say "    playwright-cli: $pw"
@@ -872,7 +902,7 @@ function Invoke-Doctor {
     $hasRepo = [bool]($repo -and (Test-Path (Join-Path $repo 'windows\compose.windows.yml')))
     $head = ''
     if ($hasRepo -and (Get-GitExe) -and (Test-Path (Join-Path $repo '.git'))) { $head = [string](Get-NativeOutput (Get-GitExe) @('-C', $repo, 'log', '-1', '--format=%h %s')) }
-    Add-Row 'Repo artex-final-demo' $hasRepo $head 'Mục 1'
+    Add-Row "Repo $($cfg.Branch)" $hasRepo $head 'Mục 1'
     Add-Row 'File .env' ([bool]($repo -and (Test-Path (Join-Path $repo '.env')))) '' 'Mục 1'
     if ($eng -and $hasRepo) {
         $svc = Get-RunningServices
@@ -985,7 +1015,9 @@ function Start-ProxyBatch {
         $role = Read-Value '    Role tag' $(if ($i -eq 1) { 'admin' } else { 'user' }) $Script:IdentRe 'Chỉ chữ, số, _ và -'
         $accts += "${tag}:${role}"
     }
-    if (($accts | ForEach-Object { $_.Split(':')[0] } | Select-Object -Unique).Count -ne $accts.Count) { throw 'Account tag bị trùng.' }
+    # @(): with one account (or two equal tags) Select-Object returns a single string, and
+    # Set-StrictMode 2.0 throws "The property 'Count' cannot be found on this object".
+    if (@($accts | ForEach-Object { $_.Split(':')[0] } | Select-Object -Unique).Count -ne $accts.Count) { throw 'Account tag bị trùng.' }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
     $log = "/opt/crawler-poc/logs/manager-$stamp.log"
     $cmd = "exec $($Script:OpPy) $($Script:OpCtl) proxy --project $pid0 --target $target " + (($accts | ForEach-Object { "--account $_" }) -join ' ') + " > $log 2>&1"
@@ -1000,9 +1032,19 @@ function Start-ProxyBatch {
         if ($text -match 'Press Ctrl\+C') { $done = $true; break }
         if ($text -match 'Traceback|ERROR|Error:') { break }
     }
-    $out | ForEach-Object { Write-Host ('    | ' + $_) -ForegroundColor DarkGray; Write-Log 'OUT' $_ }
+    # proxy_manager.py prints Linux paths of the operator container (e.g. "Session manifest:
+    # /opt/crawler-poc/configs/sessions/<batch>/sessions.json"); they do not exist on Windows.
+    $out | ForEach-Object {
+        $l = [string]$_
+        if ($l -match '^\s*Session manifest:\s*/') { $l += '   (đường dẫn TRONG container operator, không có trên Windows)' }
+        Write-Host ('    | ' + $l) -ForegroundColor DarkGray; Write-Log 'OUT' $l
+    }
     if (-not $done) { throw "Proxy manager chưa sẵn sàng; xem log trong container: $log" }
-    Say 'Proxy đã chạy. Bước tiếp: mục 8 (Register) để ARTEX nhận các session này.' 'OK'
+    $manDir = Join-Path (Get-Ws) 'manifests'
+    Say 'Proxy đã chạy.' 'OK'
+    Say "  File sessions.json để upload khi tạo task chỉ có sau khi register (mục 8), lưu tại: $manDir" 'OK'
+    if (Confirm-Choice 'Register ngay và xuất sessions.json ra thư mục trên?' $true) { Invoke-Register }
+    else { Say 'Bước tiếp: mục 8 (Register) để ARTEX nhận các session này và xuất file manifest.' 'OK' }
 }
 
 function Start-ProxyInteractive {
@@ -1087,8 +1129,11 @@ function Invoke-Update {
     $repo = Get-RepoDir
     if (-not $git -or -not (Test-Path (Join-Path $repo '.git'))) { throw 'Repo không phải git clone; chạy mục 1.' }
     $branch = (Get-Config).Branch
-    if ((Invoke-Native $git @('-C', $repo, 'fetch', 'origin', $branch)) -ne 0) { throw 'git fetch thất bại.' }
-    if ((Invoke-Native $git @('-C', $repo, 'merge', '--ff-only', "origin/$branch")) -ne 0) { throw 'Không fast-forward được: repo có thay đổi cục bộ.' }
+    $dirty = Get-NativeOutput $git @('-C', $repo, 'status', '--porcelain', '--untracked-files=no')
+    if ($dirty) { throw 'Repo có thay đổi cục bộ: không cập nhật để tránh ghi đè. Xem git status trong workspace\repo.' }
+    Update-RepoBranch $git $repo $branch
+    Switch-RepoBranch $git $repo $branch
+    if ((Invoke-Native $git @('-C', $repo, 'merge', '--ff-only', "origin/$branch")) -ne 0) { throw 'Không fast-forward được: nhánh cục bộ đã lệch khỏi origin.' }
     Start-Stack -Build
 }
 

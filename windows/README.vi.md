@@ -1,12 +1,13 @@
 # ARTEX V7 Windows Toolkit
 
-Toolkit cài và vận hành **ARTEX V7 + skill `api-recon` v2.7 (UI crawler BFS/DFS)** trên
+Toolkit cài và vận hành **ARTEX V7 + skill `api-recon` v2.10 (UI crawler BFS/DFS)** trên
 một máy Windows 10/11 bất kỳ, kể cả máy vừa cài lại Windows.
 
 ## Mang sang máy khác
 
 **Không cần clone repo.** Chỉ cần 2 file (để chung một thư mục, ví dụ trên USB); toolkit tự
-clone nhánh `artex-final-demo` vào `workspace\repo` ở bước cài đặt:
+clone nhánh `artex-final-demo` (hoặc nhánh khai báo trong `toolkit.json`, xem mục "Chọn nhánh cần cài")
+vào `workspace\repo` ở bước cài đặt:
 
 ```
 ArtexToolkit.cmd    <- double-click file này
@@ -21,6 +22,20 @@ mkdir C:\ArtexToolkit -Force | Out-Null
 foreach ($f in 'ArtexToolkit.ps1','ArtexToolkit.cmd') { Invoke-WebRequest "$u/$f" -OutFile "C:\ArtexToolkit\$f" -UseBasicParsing }
 C:\ArtexToolkit\ArtexToolkit.cmd
 ```
+
+### Chọn nhánh cần cài
+
+Mặc định toolkit clone nhánh `artex-final-demo`. Muốn cài nhánh khác (vd
+`feat/v7-crawl-skill-v2.10`), trước khi chạy `1` tạo `C:\ProgramData\ArtexToolkit\toolkit.json`
+(UTF-8 không BOM) chỉ với khoá `Branch`; các khoá còn thiếu tự lấy mặc định:
+
+```powershell
+New-Item -ItemType Directory -Force C:\ProgramData\ArtexToolkit | Out-Null
+[IO.File]::WriteAllText('C:\ProgramData\ArtexToolkit\toolkit.json', '{"Branch": "feat/v7-crawl-skill-v2.10"}', (New-Object Text.UTF8Encoding($false)))
+```
+
+Header toolkit phải hiện `(nhánh feat/v7-crawl-skill-v2.10)`. Nếu `workspace\repo` đã có từ
+nhánh khác, mục `1`/`12` tự fetch nhánh mới và chuyển sang (repo phải sạch, không có thay đổi cục bộ).
 
 Script tự xin quyền Administrator (UAC: chọn **Yes**, mỗi lần mở toolkit đều hỏi).
 Cửa sổ Admin giữ nguyên sau khi chạy xong để đọc kết quả.
@@ -43,17 +58,17 @@ Lưu ý khi tải file từ Internet/Zalo/email:
 
 | Số | Chức năng | Ghi chú |
 |----|-----------|---------|
-| 1 | **Cài tự động toàn bộ** | Kiểm tra máy -> workspace -> winget -> Git -> WSL2 -> Docker Desktop -> clone `artex-final-demo` -> `.env` -> build + chạy -> health check -> Juice Shop + project mẫu `PRJ-001` -> setup token. Chạy lại an toàn: bước đã xong tự **BỎ QUA**. Nếu WSL2 cần khởi động lại, toolkit tự chạy tiếp sau khi đăng nhập. |
+| 1 | **Cài tự động toàn bộ** | Kiểm tra máy -> workspace -> winget -> Git -> WSL2 -> Docker Desktop -> clone nhánh đã chọn (mặc định `artex-final-demo`) -> `.env` -> build + chạy -> health check -> Juice Shop + project mẫu `PRJ-001` -> setup token. Chạy lại an toàn: bước đã xong tự **BỎ QUA**. Nếu WSL2 cần khởi động lại, toolkit tự chạy tiếp sau khi đăng nhập. |
 | 2 | Kiểm tra môi trường | Bảng OK / THIẾU / CẢNH BÁO kèm cách sửa (Windows, ảo hoá, RAM, ổ đĩa, Internet, Git, WSL2, Docker, Compose, repo, service, cổng 8787/8788). |
 | 3 / 4 | Khởi động / Dừng ARTEX | Dừng giữ nguyên dữ liệu. |
 | 5 | Mở web + setup token | `http://localhost:8787` |
 | 6 | Project (phạm vi) | Target origin + method + các đường dẫn POST được phép. Ngoài GET/HEAD, agent chỉ được gửi POST tới các đường dẫn liệt kê ở đây (thường là trang đăng nhập); bỏ trống = không POST, crawler không đăng nhập được. Với lab Juice Shop mặc định là `/rest/user/login`. Hỏi thêm **chính sách ghi**: `read_only` (mặc định) hoặc `lab_full` = cho mọi method (PUT/PATCH/DELETE...) trên mọi đường dẫn của target, chỉ cho lab reset được; toolkit tự đặt `ARTEX_CRAWL_LAB_WRITES=1` trong `repo\.env` và khởi động lại ARTEX + operator. |
-| 7 | **Tạo proxy** (proxy manager V7) | 1-2 tài khoản mỗi lần (1 batch); mỗi tài khoản 1 proxy (cổng 8081-8120) gắn tag + chữ ký proof; chạy nền. Câu hỏi giống hệt proxy manager bản Linux. |
+| 7 | **Tạo proxy** (proxy manager V7) | 1-2 tài khoản mỗi lần (1 batch); mỗi tài khoản 1 proxy (cổng 8081-8120) gắn tag + chữ ký proof; chạy nền. Câu hỏi giống hệt proxy manager bản Linux. Dòng `Session manifest: /opt/...` là đường dẫn trong container; xong mục 7 toolkit hỏi register ngay (= mục 8) để xuất `sessions.json` ra `workspace\manifests`. |
 | 8 | **Register session** | Kiểm tra danh tính proxy, ghi session + khoá vào ARTEX, xuất `sessions.json` vào `workspace\manifests`. |
 | 9 | Hướng dẫn tạo task scan | Các bước trên web (Tasks -> New task -> **API Crawling** -> upload manifest -> mật khẩu test -> Create). |
 | 10 | Trạng thái proxy/session | proxy UP/down, registered yes/no. |
 | 11 | Logs | ARTEX, operator, proxy manager, Postgres, audit log toolkit. |
-| 12 | Cập nhật | `git pull` nhánh + build lại. |
+| 12 | Cập nhật | fetch + fast-forward nhánh trong `toolkit.json` (tự chuyển nhánh nếu repo đang ở nhánh khác) + build lại. |
 | 13 | Sao lưu | pg_dump + nén các volume vào `workspace\backups\<thời gian>`. |
 | 14 | Đổi vị trí workspace | Dừng ARTEX, chuyển cả thư mục. |
 | 15 | **Gỡ cài đặt / trả máy về ban đầu** | Mức 1: containers + volumes + images. Mức 2: + workspace. Mức 3: + gỡ phần mềm **do toolkit cài** (Docker Desktop / Git / WSL) + cấu hình toolkit. Hiện danh sách trước, phải gõ `XOA` để xác nhận. Phần mềm có sẵn từ trước được giữ lại. |
@@ -87,7 +102,7 @@ Tasks -> New task -> **API Crawling** -> upload `sessions.json`. Với mỗi ses
 
 ```
 C:\ARTEX-Workspace\
-  repo\        mã nguồn nhánh artex-final-demo (+ .env)
+  repo\        mã nguồn nhánh đã chọn (+ .env)
   manifests\   sessions.json đã register (để upload khi tạo task)
   backups\     bản sao lưu
   logs\        audit-YYYYMMDD.log (mọi bước, lệnh, mã thoát; secret được che ********)
