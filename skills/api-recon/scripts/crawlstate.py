@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""crawlstate.py - state ledger for the api-recon skill (ui-api-crawler v2.9, ScopeWeaver).
+"""crawlstate.py - state ledger and crawl engine of the api-recon skill (v3).
 
-The agent (LLM) makes every judgement call: how to fill a form, why a button is
-disabled, whether a flow needs data from another flow, whether the session is
-gone. This script only keeps the books so the crawl algorithm is applied
-exactly and nothing is forgotten:
+v3 inverts control: `run` is a deterministic engine that executes every click,
+link, form, search, select and toggle itself (no model turn per action), chooses
+the next action by score (novelty, learned gain per kind, distance to the API
+targets found in the client-side JavaScript, plus a share of random picks) and
+hands only what it cannot do to the agent (`help`). The ledger keeps the books
+so nothing is forgotten:
 
   * the BFS queue / DFS stack of actions to try (algorithm, issue 1)
   * state signatures, template and sibling de-duplication (issue 1)
@@ -23,6 +25,7 @@ import glob
 import hashlib
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -32,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "2.10"
+VERSION = "3.0"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -74,6 +77,8 @@ SUBMIT_RE = re.compile(
     r"\b(submit|save|send|gửi|lưu|log ?in|sign ?in|đăng nhập|create|add|thêm|update|cập nhật|"
     r"confirm|xác nhận|apply|áp dụng|search|tìm|ok|post|đăng|redeem|change|đổi|upload|tải lên)\b", re.I)
 SEARCH_RE = re.compile(r"\b(search|tìm|find|query)\b", re.I)
+# closing/leaving controls are never form submits ("Close search", "Cancel", "Back")
+CLOSE_RE = re.compile(r"^\s*(close|cancel|back|dismiss|hide|đóng|hủy|huỷ|quay lại)\b", re.I)
 
 # Default producers: data a flow may need -> pattern of actions that create it.
 SEED_PRODUCERS = {
@@ -121,6 +126,7 @@ REASONS = {
     "unmet_precondition": "failed", "inactive_unknown": "failed",
     "dependency_cycle": "failed", "unexpected_navigation": "failed",
     "no_verdict": "failed", "no_request": "failed", "anon_login_skipped": "skipped",
+    "needs_agent": "failed", "goal_not_reached": "failed", "login_form_skipped": "skipped",
     # category: blocked
     "blocked_captcha": "blocked", "blocked_mfa": "blocked",
     # category: skipped (policy, not an error)
@@ -289,13 +295,15 @@ def parse_snapshot(text):
         ancestors = [r for _, r in stack]
         refm = REF_RE.search(rest)
         clickable = "cursor=pointer" in rest
-        if refm and (role in INTERACTIVE_ROLES or clickable):
+        # newer playwright-cli prints disabled controls WITHOUT a ref: keep them (ref None) so a
+        # disabled submit button is known before its form is filled
+        if (refm or ("[disabled" in rest and role in INTERACTIVE_ROLES)) and (role in INTERACTIVE_ROLES or clickable):
             boxm = BOX_RE.search(rest)
             valm = re.search(r"\]\s*:\s*(.+)$", rest)
             el = {
                 "value": (valm.group(1).strip().strip('"').strip("'") if valm else ""),
                 "role": role if role in INTERACTIVE_ROLES else "clickable",
-                "name": name, "ref": refm.group(1), "order": order,
+                "name": name, "ref": refm.group(1) if refm else None, "order": order,
                 "disabled": "[disabled" in rest,
                 "expanded": "[expanded" in rest,
                 "checked": "[checked" in rest,
@@ -506,7 +514,8 @@ def classify(el, has_fields, scope, base_url):
         return "field"
     if FLOW_RE.search(name) and not MENU_RE.search(name) and not OPENS_PAGE_RE.match(name.strip()):
         return "flow"           # "Show Orders and Payment Menu" / "Go to payment page" only open things
-    if has_fields and SUBMIT_RE.search(name):
+    if has_fields and SUBMIT_RE.search(name) and not OPENS_PAGE_RE.match(name.strip()) \
+            and not CLOSE_RE.match(name) and el["role"] not in ("menuitem", "tab", "link"):
         return "submit"
     if el["role"] == "link":
         return "nav"
@@ -575,7 +584,7 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
     url_has_id = any(tpl_segment(s) == "{id}" for s in (upath + "/" + ufrag.split("?")[0]).split("/") if s)
     edit_form = bool(text_fields) and (len(prefilled) / len(text_fields) >= 0.5 or (url_has_id and prefilled))
     flow = st.get("flow")
-    in_flow = bool(flow) and m["strategy"] in ("bfs_dfs", "dfs")
+    in_flow = bool(flow) and m["strategy"] in ("bfs_dfs", "dfs", "coverage")
     in_late = m["phase"] in ("late",)
     sib_count, created, to_stack = {}, [], []
     stats = {"new": 0, "disabled": 0, "terminal": 0, "destructive": 0, "dup": 0,
@@ -613,7 +622,7 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
         nm_ = el["name"] or ""
         wizard = bool(FLOW_RE.search(nm_)) and not (OPENS_PAGE_RE.match(nm_.strip()) or MENU_RE.search(nm_))
         boxed = bool(el.get("box"))
-        if el["role"] != "link" and el["region"] != "chrome" and nm_ and not flow and not wizard and \
+        if el["role"] != "link" and el["region"] != "chrome" and nm_ and not wizard and \
                 (kind in RECURRING_KINDS or (kind == "submit" and boxed)) and (boxed or not has_fields):
             rkey = el["role"] + "|" + norm_name(nm_)
             rec = d.setdefault("recurring", {}).setdefault(rkey, {"tpls": [], "first": aid, "box": el.get("box")})
@@ -697,6 +706,16 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
     # push in reverse so the top-left element is popped first (DFS order)
     for aid in reversed(to_stack):
         d["stack"].append(aid)
+    if m.get("login_url_re") and not m.get("logged_out") and re.search(m["login_url_re"], base_url, re.I) \
+            and m.get("strategy") == "coverage":
+        n_ = 0
+        for x in created:
+            b = d["actions"][x]
+            if b["status"] in ("pending",):
+                S.remove_everywhere(x)
+                b["status"] = "skipped"; b["reason"] = "login_form_skipped"; n_ += 1
+        if n_:
+            S.event("login_page_skipped", state=sid, actions=n_)
     if stats["max_depth"]:
         S.event("max_depth_skipped", state=sid, count=stats["max_depth"])
     return created, stats
@@ -713,8 +732,8 @@ def cmd_init(args):
     for sub in ("snaps", "req", "shots", "tmp"):
         os.makedirs(os.path.join(out, sub), exist_ok=True)
     if args.strategy == "best_first":
-        print("NOTE best_first is reserved for a later experiment; using bfs_dfs")
-        args.strategy = "bfs_dfs"
+        print("NOTE best_first is now called coverage")
+        args.strategy = "coverage"
     d = {
         "version": VERSION,
         "meta": {
@@ -722,7 +741,9 @@ def cmd_init(args):
             "role": args.role, "rank": args.rank, "target": args.target,
             "scope": [s.strip() for s in args.scope.split(",") if s.strip()],
             "strategy": args.strategy, "destructive": args.destructive,
-            "allow_password_change": args.allow_password_change,
+            "allow_password_change": args.allow_password_change or args.destructive == "free",
+            "allow_account_delete": bool(args.allow_account_delete),
+            "lab_captcha": args.lab_captcha, "epsilon": args.epsilon,
             "anon_sweep": not args.no_anon_sweep,
             "session": args.session or os.environ.get("ARTEX_CRAWL_SESSION") or f"crawl-{args.role}",
             "session_ts": time.time() if os.environ.get("ARTEX_CRAWL_SESSION") else 0,
@@ -743,6 +764,7 @@ def cmd_init(args):
         "active_flow": None, "at": None, "last_terminal": None,
         "resources": {}, "producers": {}, "global_seen": {}, "apis": {},
         "owned": [], "owned_ver": 0, "guard": {"status": "off", "mode": None},
+        "help": [], "goals": {}, "bandit": {}, "exec_keys": {},
         "counters": {"executed": 0, "progress": 0, "session_lost": 0, "relogin_ok": 0,
                      "budget_skipped": 0, "pass_progress_mark": 0},
     }
@@ -851,6 +873,7 @@ def observe_core(S, url, snapshot_path, from_action=None, title=""):
         a["result"] = f"{result}:{sid}" if sid else result
         if a["status"] in ("pending", "running"):
             a["status"] = "done"
+        learn_outcome(S, a, result)
         # a subgoal that only opened an already-known form: queue that form's submit
         # buttons right away so the missing data really gets created (issue 6)
         if a["kind"] == "subgoal" and result in ("SAME", "KNOWN", "TEMPLATE") and sid and not a.get("followed"):
@@ -929,7 +952,7 @@ def observe_core(S, url, snapshot_path, from_action=None, title=""):
     flow = None
     if a:
         flow = a.get("flow") or (d["active_flow"]["name"] if d["active_flow"] else None)
-        if not flow and a["kind"] == "flow" and m["strategy"] == "bfs_dfs" and not a.get("chrome") \
+        if not flow and a["kind"] == "flow" and m["strategy"] in ("bfs_dfs", "coverage") and not a.get("chrome") \
                 and a["region"] != "chrome":
             flow = re.sub(r"[^a-z0-9]+", "_", a["name"].lower()).strip("_")[:24] or "flow"
             d["active_flow"] = {"name": flow, "root": a["id"], "base": len(d["stack"]), "started": now()}
@@ -941,6 +964,7 @@ def observe_core(S, url, snapshot_path, from_action=None, title=""):
                   (from_state["depth"] + 1) if from_state else 0),
         "anchor": (parent_norm is None) or (url_norm(url) != parent_norm),
         "flow": flow, "expanded": True, "actions": [], "stale": 0, "created": now(),
+        "hidden_area": bool(a and (a.get("hidden_route") or (from_state or {}).get("hidden_area"))),
         # screens opened by an edit/delete control (edit form, confirm dialog) run under
         # the strict write guard and are explored immediately (issue 3)
         "write_ctx": bool(a and (a["kind"] in ("modify", "destructive") or
@@ -1116,12 +1140,20 @@ def pick_next(S):
             S.event("phase", phase="final_pass", reason="budget_exhausted")
         else:
             for lst, from_end in (("stack", True), ("queue", False), ("low", False)):
-                aid = pop_valid(lst, from_end)
+                if lst == "queue" and m["strategy"] == "coverage":
+                    aid = pick_scored(S)
+                else:
+                    aid = pop_valid(lst, from_end)
                 if aid:
                     a = d["actions"][aid]
-                    if a["kind"] == "flow" and not d["active_flow"] and m["strategy"] == "bfs_dfs":
+                    if a["kind"] == "flow" and not d["active_flow"] and m["strategy"] in ("bfs_dfs", "coverage"):
                         a["flow_root"] = True
                     return aid
+            if m["strategy"] == "coverage" and not m.get("residual_done"):
+                # the queue is empty: API targets from the client-side code that no action has hit
+                # yet become goal tasks for the agent (handled before the terminal phase)
+                m["residual_done"] = True
+                queue_residual_goals(S)
             m["phase"] = "final_pass"
             if m["final_pass"] == 0:
                 d["counters"]["pass_progress_mark"] = d["counters"]["progress"]
@@ -1184,13 +1216,17 @@ def pick_next(S):
         m["phase"] = "terminal"
         S.event("phase", phase="terminal")
 
+    if m["phase"] == "terminal" and [x for x in d.get("help", []) if x in d["actions"]] \
+            and not m.get("help_waived"):
+        return "__HELP__"
+
     if m["phase"] == "terminal":
         order = []
         for x in d["terminal"]:
             a = d["actions"][x]
             if a["status"] != "deferred_terminal":
                 continue
-            if ACCOUNT_KILL_RE.search(a["name"]):
+            if ACCOUNT_KILL_RE.search(a["name"]) and not m.get("allow_account_delete"):
                 a["status"] = "skipped"; a["reason"] = "terminal_not_allowed"
                 S.log_issue(x, "terminal_not_allowed", "account deletion/deactivation is never executed")
                 continue
@@ -1200,11 +1236,13 @@ def pick_next(S):
                 continue
             order.append(x)
         # logout-like strictly last, and only ONE logout is executed per run
-        non_logout = [x for x in order if not LOGOUT_RE.search(d["actions"][x]["name"])]
+        kills = [x for x in order if ACCOUNT_KILL_RE.search(d["actions"][x]["name"])]
+        non_logout = [x for x in order if not LOGOUT_RE.search(d["actions"][x]["name"]) and x not in kills]
         logouts = [x for x in order if LOGOUT_RE.search(d["actions"][x]["name"])]
-        for extra in logouts[1:]:
-            d["actions"][extra]["status"] = "dup"; d["actions"][extra]["reason"] = logouts[0]
-        seq = non_logout + logouts[:1]
+        for extra in logouts[1:] + kills[1:]:
+            d["actions"][extra]["status"] = "dup"; d["actions"][extra]["reason"] = (logouts or kills)[0]
+        # allowed account deletion: after the logout (relogin in between), the very last action
+        seq = non_logout + logouts[:1] + kills[:1]
         d["terminal"] = [x for x in d["terminal"] if x in seq]
         if seq:
             x = seq[0]
@@ -1278,6 +1316,11 @@ def cmd_next(args):
                     b["status"] = "failed"; b["reason"] = "no_verdict"
                     S.log_issue(x, "no_verdict", "handed out twice by `next` and never closed with harvest/fail/retry")
         aid = pick_next(S)
+        if aid == "__HELP__":
+            print(json.dumps({"cmd": "HELP", "phase": S.m["phase"], "pending": len(d.get("help", [])),
+                              "hint": "actions the engine handed to you are waiting: run `help` until it says "
+                                      "NO_HELP, then `run` again"}, ensure_ascii=False))
+            return
         if not aid:
             print(json.dumps({"cmd": "DONE", "phase": S.m["phase"],
                               "hint": "run `report`, then end the role run"}, ensure_ascii=False))
@@ -1378,7 +1421,10 @@ def find_element(elements, a):
         cands = [e for e in elements if norm_name(e["name"]) == norm_name(a["name"])]
     if not cands:
         return None, []
-    return cands[min(a.get("nth", 0), len(cands) - 1)], cands
+    el = cands[min(a.get("nth", 0), len(cands) - 1)]
+    if not el.get("ref"):                      # disabled copy without a ref: prefer a usable one
+        el = next((c for c in cands if c.get("ref")), el)
+    return el, cands
 
 
 def cmd_locate(args):
@@ -1390,7 +1436,7 @@ def cmd_locate(args):
         els = parse_snapshot(open(args.snapshot, encoding="utf-8", errors="replace").read())
         el, cands = find_element(els, a)
         if el:
-            print(f"REF {el['ref']}" + (" DISABLED" if el["disabled"] else "") +
+            print(f"REF {el['ref'] or '-'}" + (" DISABLED" if el["disabled"] or not el["ref"] else "") +
                   f" candidates={len(cands)}")
             return
         names = [e["name"] for e in els if e["role"] == a["role"]]
@@ -1637,7 +1683,9 @@ def record_requests(S, text, aid, calls=None, parsed=None):
             d["apis"][key] = {"method": method, "path_template": tp, "sample_url": url,
                               "params": sorted(set(x.split("=", 1)[0] for x in query.split("&") if x))[:40],
                               "statuses": [code], "count": 1, "first_action": aid,
-                              "actions": [aid] if aid else [], "source": "runtime",
+                              "actions": [aid] if aid else [],
+                              "source": "runtime-hidden-route" if a and (a.get("hidden_route") or (
+                                  d["states"].get(a["state"]) or {}).get("hidden_area")) else "runtime",
                               "detail_file": f"req/{khash}.txt", "flow": a.get("flow") if a else None}
             new.append((mm.group("idx"), key, code, f"req/{khash}.txt"))
             if a:
@@ -2075,7 +2123,9 @@ def cmd_status(args):
         print(f"phase={S.m['phase']} executed={d['counters']['executed']}/{S.m['limits']['max_actions']} "
               f"states={real_states} apis={len(d['apis'])} queue={len(d['queue'])} stack={len(d['stack'])} "
               f"low={len(d['low'])} waiting={len(d['waiting'])} late={len(d['late'])} terminal={len(d['terminal'])} "
-              f"flow={(d['active_flow'] or {}).get('name')} resources={json.dumps(d['resources'])}")
+              f"flow={(d['active_flow'] or {}).get('name')} resources={json.dumps(d['resources'])} "
+              f"help={len([x for x in d.get('help', []) if x in d['actions']])} "
+              f"targets_missing={len(missing_goals(d))}/{len(d.get('goals', {}))}")
         print("actions: " + ", ".join(f"{k}={v}" for k, v in sorted(st.items())))
 
 
@@ -2383,6 +2433,12 @@ def cmd_pw(args):
             die("no session: set ARTEX_CRAWL_SESSION or run init first")
     env = pw_env()
     cmd = ["playwright-cli", f"-s={session}", *pw_argv(argv, env)]
+    if argv[0] == "state-save" and len(argv) > 1:
+        rc, _ = _run_echo(cmd, env)
+        if rc == 0:
+            n = dump_session_storage(session, argv[1])
+            print(f"sessionStorage: {n} item(s) saved next to the state file (restored by `relogin`)")
+        sys.exit(rc)
     if argv[0] in POINTER_CMDS or argv[0] in LOAD_CMDS:
         rc = pw_with_overlay_guard(session, argv, cmd, env)
         sys.exit(rc)
@@ -2424,12 +2480,12 @@ def pw_with_overlay_guard(session, argv, cmd, env):
     if argv[0] in LOAD_CMDS:
         if rc == 0:
             time.sleep(1.0)
-            closed = dismiss_overlays(session)
+            closed = dismiss_overlays(session, force=True)
             if closed:
                 print(f"OVERLAY closed after load: {', '.join(closed)}. Refs above are stale: take a new snapshot.")
         return rc
     if rc != 0 and INTERCEPT_RE.search(out or ""):
-        closed = dismiss_overlays(session)
+        closed = dismiss_overlays(session, force=True)
         if not closed:
             print("OVERLAY blocks the click but no modal dialog with a close button was found: "
                   "take a snapshot and close it yourself (never with Escape if it has a close button).")
@@ -2462,9 +2518,18 @@ def _pw_raw(cmd, timeout):
 FILE_CHOOSER_RE = re.compile(r"blocked by an open File chooser|\[File chooser\]", re.I)
 
 
+PW_STATS = {}
+
+
 def pw(session, *argv, timeout=60):
     cmd = ["playwright-cli", f"-s={session}", *pw_argv(argv, pw_env())]
+    t_ = time.time()
     rc, out = _pw_raw(cmd, timeout)
+    k = argv[0] if argv else "?"
+    if k == "eval" and len(argv) > 1 and os.environ.get("CRAWL_PROFILE"):
+        k = "eval:" + re.sub(r"[^A-Za-z.]", "", str(argv[1]))[:14]
+    st_ = PW_STATS.setdefault(k, [0, 0.0])
+    st_[0] += 1; st_[1] += time.time() - t_
     if argv and argv[0] != "upload" and FILE_CHOOSER_RE.search(out or ""):
         # a click opened a native file chooser: every later browser command is blocked until it is
         # answered. Answer it with a harmless test image so the crawl can go on (and the upload
@@ -2518,15 +2583,23 @@ OVERLAY_JS = (
     " return [dl.length, '']; })()")
 
 
-def dismiss_overlays(session, settle=1.0, rounds=3):
+OVERLAY_MISSES = [0]
+
+
+def dismiss_overlays(session, settle=1.0, rounds=3, force=False):
     """Close modal overlays that cover the page. Returns the labels clicked
-    ('Escape' when an overlay had no recognisable close button)."""
+    ('Escape' when an overlay had no recognisable close button).
+    After 4 page loads in a row without an overlay only every 4th load is checked."""
+    OVERLAY_MISSES[0] += 1
+    if OVERLAY_MISSES[0] > 4 and OVERLAY_MISSES[0] % 4 and not force:
+        return []
     done = []
     for _ in range(rounds):
         rc, out = pw(session, "eval", OVERLAY_JS)
         res = extract_json_array(out or "")
         if not isinstance(res, list) or len(res) < 2 or not res[0]:
             break
+        OVERLAY_MISSES[0] = 0
         if res[1]:
             done.append(str(res[1]))
         else:
@@ -2718,7 +2791,11 @@ def cmd_harvest(args):
     time.sleep(args.settle if args.settle is not None else settle)
     lines = []
     # 1) requests since the last clear
-    rc, reqs = pw(session, "requests", f"--filter={scope_re}")
+    # `--static` lists every request (API calls + page navigations + assets; assets are dropped by
+    # is_static): one browser call instead of two. Older playwright-cli: plain `requests`.
+    rc, reqs = pw(session, "requests", "--static", f"--filter={scope_re}")
+    if rc != 0 or re.search(r"unknown option|error: option", reqs or "", re.I):
+        rc, reqs = pw(session, "requests", f"--filter={scope_re}")
     if re.search(r"static requests? (are )?not shown", reqs, re.I):
         # newer playwright-cli hides page navigations (form POST + 302, links) as "static";
         # in server-rendered apps those ARE the API. Assets are dropped by STATIC_EXT_RE.
@@ -2745,8 +2822,11 @@ def cmd_harvest(args):
         if not c.startswith("GET ") and c not in newkeys:
             lines.append(f"  = {c}")
     pw(session, "requests", "--clear")
-    # 2) where are we?
-    url = current_url(session)
+    # 2) where are we? (the snapshot output names the page URL: one browser call less)
+    snap = os.path.join(out, "snaps", f"{args.action or 'root'}.yaml")
+    ok, snapout = take_snapshot(session, snap)
+    mu = re.search(r"Page URL:\s*(\S+)", snapout or "")
+    url = mu.group(1) if mu and ok else current_url(session)
     if not url:
         print("ERROR could not read location.href; check the browser session (`playwright-cli list`).")
         return
@@ -2762,9 +2842,8 @@ def cmd_harvest(args):
                 S.log_issue(args.action, "out_of_scope", f"navigated to {url}; went back")
         url = current_url(session) or url
         lines.append(f"  ! left scope ({url}); went back")
+        ok, snapout = take_snapshot(session, snap)
     # 3) snapshot + register
-    snap = os.path.join(out, "snaps", f"{args.action or 'root'}.yaml")
-    ok, snapout = take_snapshot(session, snap)
     if not ok:
         print("ERROR snapshot failed: " + snapout[:300])
         return
@@ -2781,8 +2860,8 @@ def cmd_harvest(args):
         res, sid, info = observe_core(S, url, snap, args.action if args.action else None)
         anon = bool(S.m.get("logged_out"))
         authed = True if anon else auth_ok(S, snap, url, session)
-    # 4a) form inventory (cheap; forms can appear on SAME screens too, e.g. dialogs)
-    if sid and not args.no_dom_scan:
+    # 4a) form inventory (screens that are new or got new controls, e.g. a dialog)
+    if sid and not args.no_dom_scan and (res == "NEW" or info.get("refreshed") or not args.action):
         rc, fout = pw(session, "eval", FORMS_JS)
         items = extract_json_array(fout or "")
         if items:
@@ -2833,7 +2912,10 @@ def cmd_restore(args):
         plan = restore_plan(S0, args.to)
         session, settle, out = S0.m["session"], S0.m["settle"], S0.out
     cur = os.path.join(out, "snaps", "current.yaml")
-    before = current_url(session) or ""
+    with S.locked(write=False) as Sb:
+        before = (Sb.d["states"].get(Sb.d.get("at") or "") or {}).get("url") or ""
+    if not before:
+        before = current_url(session) or ""
     pw(session, "press", "Escape")          # close an open drawer / menu / dialog first
     pw(session, "goto", plan["anchor_url"])
     if before and urlsplit(before)._replace(fragment="").geturl() == \
@@ -2853,15 +2935,16 @@ def cmd_restore(args):
             time.sleep(max(1.5, settle * 2))
             take_snapshot(session, cur)
             el, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()), a)
-        if not el:
+        if not el or not el.get("ref"):
             print(f"MISMATCH replay step {step} ({a['role']} \"{a['name']}\") not found. "
                   f"Try `relogin` and restore again; if it still fails: fail <A> --reason restore_failed")
             return
         pw(session, "click", el["ref"])
         time.sleep(settle)
         pw(session, "requests", "--clear")
-    take_snapshot(session, cur)
-    url = current_url(session) or plan["anchor_url"]
+    _, sout = take_snapshot(session, cur)
+    mu = re.search(r"Page URL:\s*(\S+)", sout or "")
+    url = (mu.group(1) if mu else current_url(session)) or plan["anchor_url"]
     # single-page apps render after the URL changes: if the target control is not there yet, give
     # the page one more settle period before comparing
     with S.locked(write=False) as Sw:
@@ -2872,8 +2955,9 @@ def cmd_restore(args):
         el0, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()), want)
     if not same_tpl or (want and not el0):      # navigation or rendering not finished yet
         time.sleep(max(1.5, settle * 2))
-        take_snapshot(session, cur)
-        url = current_url(session) or url
+        _, sout = take_snapshot(session, cur)
+        mu = re.search(r"Page URL:\s*(\S+)", sout or "")
+        url = (mu.group(1) if mu else current_url(session)) or url
     with S.locked() as S2:
         st = S2.d["states"][plan["target"]]
         toks = {token(e, url) for e in parse_snapshot(open(cur, encoding="utf-8", errors="replace").read())}
@@ -2912,7 +2996,7 @@ def persist_overlay_dismissal(session, out):
     logged-in browser state again so `relogin` does not bring the overlay back."""
     auth = os.path.join(out, "auth.json")
     if os.path.exists(auth):
-        pw(session, "state-save", auth)
+        save_browser_state(session, auth)
 
 
 def overlay_session(args):
@@ -2926,7 +3010,7 @@ def overlay_session(args):
 def cmd_overlay(args):
     """Close a modal overlay that blocks the page (click intercepted, snapshot shows only a dialog)."""
     session, settle = overlay_session(args)
-    closed = dismiss_overlays(session, settle)
+    closed = dismiss_overlays(session, settle, force=True)
     if not closed:
         print("NO_OVERLAY no modal dialog is open")
         return
@@ -3092,7 +3176,7 @@ def cmd_auto(args):
             ref = mref.group(1)
             rc, res = pw(session, "click", ref)
             if rc != 0 and INTERCEPT_RE.search(res or ""):
-                if dismiss_overlays(session, settle):
+                if dismiss_overlays(session, settle, force=True):
                     rc, res = pw(session, "click", ref)
             if rc != 0:
                 tail = " ".join((res or "").split())[:300]
@@ -3125,12 +3209,15 @@ def cmd_relogin(args):
     pw(session, "state-load", auth)
     pw(session, "goto", target)
     time.sleep(settle * 1.5)
-    closed = dismiss_overlays(session, settle)
+    if restore_session_storage(session, auth):          # basket ids, wizard state... (reloads the page)
+        time.sleep(settle)
+    closed = dismiss_overlays(session, settle, force=True)
     if closed:
         print(f"OVERLAY closed after load: {', '.join(closed)}")
     cur = os.path.join(out, "snaps", "current.yaml")
-    take_snapshot(session, cur)
-    url = current_url(session) or target
+    _, sout = take_snapshot(session, cur)
+    mu = re.search(r"Page URL:\s*(\S+)", sout or "")
+    url = (mu.group(1) if mu else current_url(session)) or target
     pw(session, "requests", "--clear")
     with S.locked() as S1:
         ok = auth_ok(S1, cur, url, session)
@@ -3190,7 +3277,8 @@ def build_inventory(d, m):
                      "sample": f["sample"]})
     for a in d["actions"].values():
         href = a.get("url") or ""
-        if a.get("role") != "link" or not href or href.startswith(("#", "javascript:", "mailto:", "tel:")):
+        if a.get("role") != "link" or not href or href.startswith(("#", "javascript:", "mailto:", "tel:")) \
+                or a.get("route"):
             continue
         base = (d["states"].get(a["state"]) or {}).get("url") or m["target"]
         full = href if re.match(r"^https?://", href) else urljoin(base, href)
@@ -3315,6 +3403,11 @@ def cmd_report(args):
             if b["status"] == "running" and b["kind"] != "subgoal":
                 b["status"] = "failed"; b["reason"] = "no_verdict"
                 S.log_issue(x, "no_verdict", "still running at report time (never closed)")
+            elif b["status"] == "help":
+                b["status"] = "failed"
+                b["reason"] = "goal_not_reached" if b["kind"] == "goal" else "needs_agent"
+                S.log_issue(x, b["reason"], "HELP item never handled: " + b.get("help_why", "")[:300])
+        d["help"] = []
         failed = [json.loads(l) for l in open(os.path.join(S.out, "failed_flows.jsonl")) if l.strip()]
         by_reason = {}
         for f in failed:
@@ -3377,6 +3470,15 @@ def cmd_report(args):
         L.append(f"- Links seen but never requested: {m.get('link_only', 0)} (`ui-link-not-captured`)  "
                  f"| forms seen but never submitted: {m.get('form_only', 0)} (`form-not-submitted`)")
         L.append(f"- Inventory total (captured + seen): **{len(inv)}**  — api_list.txt / api_list.xlsx")
+        hid = [k for k, v in apis if v.get("source") == "runtime-hidden-route"]
+        if hid:
+            L.append(f"- Endpoints first sent from pages that no UI link leads to (SPA routes read from the "
+                     f"client JS, source `runtime-hidden-route`): {len(hid)}")
+        goals = d.get("goals", {})
+        if goals:
+            miss = missing_goals(d)
+            L.append(f"- API targets read from the client-side JavaScript: {len(goals)}; reached by UI actions: "
+                     f"{len(goals) - len(miss)}; never sent: {len(miss)}")
         if m.get("logged_out"):
             L.append(f"- Logged-out sweep after the final logout: {m.get('anon_count', 0)} action(s)")
         L.append(f"- Edit/delete mode: `{m['destructive']}`")
@@ -3404,6 +3506,12 @@ def cmd_report(args):
                      ("  ← a write reached data this run did not create; see failed_flows.jsonl" if m.get("violations") else ""))
             if live:
                 L.append("- Left over (created, not deleted): " + ", ".join(f"{o['noun']}#{o['id']}" for o in live[:30]))
+        if goals and miss:
+            L.append("\n## API targets never sent by the UI\n")
+            L.append("Strings in the client-side code that look like API paths. Not proof that an endpoint "
+                     "exists or is reachable for this role; listed for the authorization tests.\n")
+            for k in sorted(miss)[:60]:
+                L.append(f"- `{k}`")
         L.append("\n## Action status\n")
         for k, v in sorted(st.items()):
             L.append(f"- {k}: {v}")
@@ -3483,20 +3591,20 @@ def cmd_score(args):
     for r in inv:
         k = (r["method"], norm_route(r["path"]))
         prev = found.get(k)
-        if not prev or (prev != "runtime" and r["source"] == "runtime"):
+        if not prev or (not prev.startswith("runtime") and r["source"].startswith("runtime")):
             found[k] = r["source"]
     tset = {(mth, rt) for mth, rt, _ in truth}
     rows, captured, seen = [], 0, 0
     for mth, rt, orig in truth:
         src = found.get((mth, rt))
-        if src == "runtime":
+        if src and src.startswith("runtime"):
             captured += 1; mark = "CAPTURED"
         elif src:
             seen += 1; mark = f"SEEN ({src})"
         else:
             mark = "MISSING"
         rows.append((mark, mth, orig))
-    extra = sorted(k for k in found if k not in tset and found[k] == "runtime")
+    extra = sorted(k for k in found if k not in tset and found[k].startswith("runtime"))
     n = max(1, len(truth))
     L = [f"# Coverage — role `{m['role']}` (run {m['run_id']}) vs {os.path.basename(args.truth)}\n",
          f"- Ground truth endpoints: **{len(truth)}**",
@@ -3520,6 +3628,1019 @@ def cmd_score(args):
 
 
 # --------------------------------------------------------------------------
+# --------------------------------------------------------------------------
+# v3: coverage-guided engine
+#
+#   recon   -> API targets and SPA routes read from the client-side JavaScript the
+#              browser already loaded (they guide the crawl; an API only counts once a
+#              real UI action sends it)
+#   run     -> the engine: next -> navigate -> execute by kind (click, form, search,
+#              select, toggle, confirm dialogs) -> harvest -> learn, with no model turn
+#              per action. What it cannot do goes to the HELP list and the engine moves
+#              on to other actions.
+#   help    -> hands the agent one HELP item at a time (same output as `step`)
+#   release -> the worker ends: free the ledger for the next worker at once
+# --------------------------------------------------------------------------
+API_HINT_RE = re.compile(r"(^|/)(api|rest|graphql|gql|rpc|ajax|v\d+|b2b|services?|backend|oauth2?|admin)(/|$)",
+                         re.I)
+ROUTE_OK_RE = re.compile(r"^[A-Za-z0-9_\-./]{1,80}$")
+HELP_CAP = 40
+RESIDUAL_CAP = 12
+
+RECON_JS = (
+    "(async () => { const origin = location.origin;"
+    " const srcs = new Set([...document.scripts].map(s => s.src).filter(Boolean));"
+    " try { for (const e of performance.getEntriesByType('resource'))"
+    " if (e.initiatorType === 'script' || /\\.m?js(\\?|$)/.test(e.name)) srcs.add(e.name); } catch (e) {}"
+    " const lits = new Map(), routes = new Set(); let n = 0, bytes = 0;"
+    " const LIT = /([\"'`])((?:https?:\\/\\/[^\"'`\\s]{1,80})?\\/?[A-Za-z0-9_\\-.~%]+(?:\\/[A-Za-z0-9_\\-.~%:{}$]*)+)\\1/g;"
+    " const RT = /\\bpath\\s*[:=]\\s*([\"'`])([^\"'`]{0,80})\\1/g;"
+    " const METH = /\\.(get|post|put|patch|delete|head)\\s*(?:<[^>]{0,40}>)?\\s*\\(\\s*$/i;"
+    " const METH2 = /method\\s*:\\s*[\"'`](GET|POST|PUT|PATCH|DELETE)[\"'`]/i;"
+    " for (const src of srcs) { let u; try { u = new URL(src, location.href); } catch (e) { continue; }"
+    " if (u.origin !== origin) continue; let t;"
+    " try { const r = await fetch(u.href, {cache: 'force-cache', credentials: 'same-origin'}); t = await r.text(); }"
+    " catch (e) { continue; } if (!t || t.length > 15e6) continue; n++; bytes += t.length; let m; LIT.lastIndex = 0;"
+    " while ((m = LIT.exec(t)) && lits.size < 3000) { const p = m[2];"
+    " if (p.length < 3 || p.length > 160 || /\\s/.test(p)) continue;"
+    " const before = t.slice(Math.max(0, m.index - 160), m.index); const after = t.slice(m.index, m.index + 200);"
+    " let meth = ''; const mm = METH.exec(before.replace(/\\s+$/, '').replace(/(this\\.)?[\\w$.]+\\s*\\+\\s*$/, ''));"
+    " if (mm) meth = mm[1].toUpperCase(); else { const m2 = METH2.exec(after); if (m2) meth = m2[1].toUpperCase(); }"
+    " const k = meth + ' ' + p; if (!lits.has(k)) lits.set(k, [meth, p]); }"
+    " RT.lastIndex = 0; while ((m = RT.exec(t)) && routes.size < 400) routes.add(m[2]); }"
+    " return {scripts: n, bytes, lits: [...lits.values()], routes: [...routes]}; })()"
+)
+SCRIPT_COUNT_JS = ("(() => { try { return performance.getEntriesByType('resource').filter(e => "
+                   "e.initiatorType === 'script' || /\\.m?js(\\?|$)/.test(e.name)).length; } catch (e) { return 0; } })()")
+
+
+def goal_nouns(path_tpl):
+    """Words of a path that name its resource: /api/BasketItems/{id} -> basketitems, basketitem, basket, items."""
+    out = set()
+    for seg in path_tpl.split("/"):
+        if not seg or seg == "{id}" or API_HINT_RE.fullmatch("/" + seg + "/") or re.fullmatch(r"v\d+", seg):
+            continue
+        for w in [seg] + re.split(r"[-_.]|(?<=[a-z])(?=[A-Z])", seg):
+            w = w.lower()
+            if len(w) >= 3 and w not in ("api", "rest", "html", "json"):
+                out.add(w)
+                if w.endswith("s") and len(w) > 4:
+                    out.add(w.rstrip("s"))
+    return out
+
+
+def text_words(*parts):
+    words = set()
+    for p in parts:
+        for w in re.split(r"[^a-z0-9]+", (p or "").lower()):
+            if len(w) >= 3:
+                words.add(w)
+                if w.endswith("s") and len(w) > 4:
+                    words.add(w.rstrip("s"))
+    return words
+
+
+def goal_matched(g, apis):
+    for v in apis.values():
+        if g["method"] not in ("ANY", v["method"]):
+            continue
+        tp = v["path_template"].rstrip("/")
+        gp = g["path"].rstrip("/")
+        if tp == gp or tp.startswith(gp + "/"):
+            return True
+    return False
+
+
+def missing_goals(d):
+    return [k for k, g in d.get("goals", {}).items() if not goal_matched(g, d["apis"])]
+
+
+def learn_outcome(S, a, result):
+    """Bandit statistics per action kind (success = the action brought a new API or a new screen)
+    and the set of controls already executed somewhere (novelty)."""
+    d = S.d
+    arm = a.get("kind", "?") + ("|route" if a.get("route") else "")
+    st = d.setdefault("bandit", {}).setdefault(arm, [0, 0])
+    if a.get("new_apis", 0) > 0 or result == "NEW":
+        st[0] += 1
+    else:
+        st[1] += 1
+    rkey = (a.get("role") or "") + "|" + norm_name(a.get("name") or "")
+    ek = d.setdefault("exec_keys", {})
+    ek[rkey] = ek.get(rkey, 0) + 1
+
+
+# prior (successes, failures) per kind before anything is learned: writes and flows usually bring
+# new APIs, pagination and low-value controls rarely do
+KIND_PRIOR = {"submit": (3, 1), "flow": (3, 1), "subgoal": (3, 1), "modify": (2, 1), "nav": (2, 1),
+              "search": (2, 1), "select": (1, 2), "toggle": (1, 2), "paginate": (1, 3), "low": (1, 3)}
+
+
+def pick_scored(S):
+    """Coverage strategy: pick from the queue by score instead of FIFO order.
+    score = 2*thompson(kind) + 2.5*here + 0.5*same template + 1.5*goal + 1*novel + 0.5*consumer - 0.05*depth
+    plus an epsilon share of uniformly random picks (randomised crawlers cover more code than
+    fixed orders; SoK: State of the Krawlers, USENIX Security 2024)."""
+    d, m = S.d, S.m
+    d["queue"] = [x for x in d["queue"] if d["actions"][x]["status"] == "pending"]
+    cands = d["queue"]
+    if not cands:
+        return None
+    rng = random.Random(f"{m['run_id']}|{d['counters']['executed']}|{len(cands)}")
+    eps = float(m.get("epsilon", 0.15))
+    window = cands[:400]
+    if rng.random() < eps:
+        aid = rng.choice(window)
+        d["queue"].remove(aid)
+        return aid
+    at = d.get("at")
+    at_sid = (d["states"].get(at) or {}).get("alias_of") or at
+    at_tpl = (d["states"].get(at_sid) or {}).get("url_tpl")
+    missing = set()
+    for k in missing_goals(d)[:200]:
+        missing |= goal_nouns(d["goals"][k]["path"])
+    bandit, ek = d.get("bandit", {}), d.get("exec_keys", {})
+    best, best_score = None, None
+    for x in window:
+        a = d["actions"][x]
+        st = d["states"].get(a["state"]) or {}
+        arm = a["kind"] + ("|route" if a.get("route") else "")
+        s_, f_ = bandit.get(arm, [0, 0])
+        p_s, p_f = KIND_PRIOR.get(a["kind"], (1, 1))
+        score = 2.0 * rng.betavariate(p_s + s_, p_f + f_)
+        if a["state"] == at_sid or a["state"] == at:
+            score += 2.5
+        elif a.get("route") or (a["role"] == "link" and a.get("url") and not str(a["url"]).startswith("#")):
+            score += 0.8                      # reachable with one goto, no replay
+        if at_tpl and st.get("url_tpl") == at_tpl:
+            score += 0.5
+        if missing and (text_words(a.get("name"), a.get("url"), st.get("url")) & missing):
+            score += 1.5
+        if (a["role"] + "|" + norm_name(a.get("name") or "")) not in ek:
+            score += 1.0
+        if st.get("consumer"):
+            score += 0.5
+        score -= 0.05 * a.get("depth", 0)
+        if best_score is None or score > best_score:
+            best, best_score = x, score
+    d["queue"].remove(best)
+    return best
+
+
+def root_state(d):
+    roots = [s for s in d["states"].values() if not s.get("alias_of") and not s.get("parent_action")]
+    if not roots:
+        return None
+    return sorted(roots, key=lambda s: int(re.sub(r"\D", "", s["id"]) or 0))[0]["id"]
+
+
+def queue_residual_goals(S):
+    """API targets nobody reached: one HELP goal task each (at most RESIDUAL_CAP), placed on the screen
+    whose address/controls share the most words with the target."""
+    d = S.d
+    miss = [k for k in missing_goals(d) if d["goals"][k]["method"] != "ANY" or API_HINT_RE.search(d["goals"][k]["path"])]
+    # prefer targets with a known method, then shorter (more general) paths
+    miss.sort(key=lambda k: (d["goals"][k]["method"] == "ANY", d["goals"][k]["path"].count("/"), k))
+    made = 0
+    for k in miss:
+        if made >= RESIDUAL_CAP:
+            break
+        g = d["goals"][k]
+        nouns = goal_nouns(g["path"])
+        if not nouns:
+            continue
+        best, bs = None, 0
+        for sid, st in d["states"].items():
+            if st.get("alias_of"):
+                continue
+            names = [d["actions"][x]["name"] for x in st.get("actions", [])[:80]]
+            sc = len(text_words(st.get("url"), *names) & nouns)
+            if sc > bs:
+                best, bs = sid, sc
+        sid = best or root_state(d)
+        if not sid:
+            continue
+        aid = S.nid("A")
+        d["actions"][aid] = {
+            "id": aid, "state": sid, "role": "goal", "name": f"{g['method']} {g['path']}", "nth": 0,
+            "url": None, "region": "main", "pos": 9999, "kind": "goal", "depth": d["states"][sid]["depth"] + 1,
+            "status": "help", "reason": "", "needs": [], "retries": 0, "sd": 0, "flow": None,
+            "disabled": False, "hidden": False, "new_apis": 0, "result": None, "token": f"goal|{k}",
+            "created": now(), "goal": k,
+            "help_why": (f"API target {g['method']} {g['path']} (from the client-side code) was never sent by "
+                         f"any UI action. Find the UI feature that sends it" +
+                         (f", probably around {d['states'][sid]['url']}" if bs else "") + "."),
+        }
+        d["states"][sid]["actions"].append(aid)
+        d.setdefault("help", []).append(aid)
+        made += 1
+    if made:
+        S.event("residual_goals", queued=made, missing=len(miss))
+
+
+def apply_recon(S, data):
+    """Turn the recon output into API targets (d['goals']) and route actions on the root screen."""
+    d, m = S.d, S.m
+    target = m["target"]
+    tsch, thost, *_ = url_parts(target)
+    origin = f"{tsch}://{thost}"
+    new_goals = 0
+    for item in data.get("lits", []):
+        if not isinstance(item, list) or len(item) != 2:
+            continue
+        meth, p = (item[0] or "").upper(), str(item[1])
+        if p.startswith(("http://", "https://")):
+            sch, host, path, *_ = url_parts(p)
+            if not host_in_scope(host, m["scope"]):
+                continue
+            p = path
+        if not p.startswith("/"):
+            if not API_HINT_RE.search("/" + p):
+                continue
+            p = "/" + p
+        p = p.split("?")[0].split("#")[0]
+        if ":" in p or "$" in p or "{" in p or is_static(p, meth or "GET") or len(p) < 3:
+            continue
+        if not (API_HINT_RE.search(p) or meth):
+            continue
+        tpl = path_template(p.rstrip("/") or "/")
+        key = f"{meth or 'ANY'} {tpl}"
+        if key not in d.setdefault("goals", {}):
+            d["goals"][key] = {"method": meth or "ANY", "path": tpl, "src": "js"}
+            new_goals += 1
+    # SPA routes -> one direct-navigation action each, on the root screen
+    root = root_state(d)
+    new_routes = 0
+    if root:
+        hash_routing = "#/" in target or any("#/" in (st.get("url") or "") for st in d["states"].values())
+        known_tpls = {st["url_tpl"] for st in d["states"].values()}
+        linked = set()
+        for b in d["actions"].values():
+            if b.get("role") == "link" and b.get("url") and not b.get("route"):
+                try:
+                    linked.add(url_tpl(urljoin((d["states"].get(b["state"]) or {}).get("url") or target, b["url"])))
+                except Exception:
+                    pass
+        rst = d["states"][root]
+        for r in data.get("routes", []):
+            r = str(r).strip().strip("/")
+            if not r or not ROUTE_OK_RE.match(r) or r in ("**",) or ".." in r or r.startswith("engine.io"):
+                continue
+            if m.get("login_url_re") and re.search(m["login_url_re"], "/" + r, re.I):
+                continue
+            url = (target.split("#")[0] + "#/" + r) if hash_routing else urljoin(origin + "/", r)
+            ut = url_tpl(url)
+            gk = "route|" + ut
+            if gk in d["global_seen"] or ut in known_tpls or ut in linked:
+                continue                       # a known screen, or a link on some screen leads there
+            d["global_seen"][gk] = True
+            name = "route " + re.sub(r"[-_/]+", " ", r).strip()
+            el = {"role": "link", "name": name, "url": url, "region": "main", "nth": 0, "pos": 9999,
+                  "disabled": False, "box": None}
+            kind = classify(el, False, m["scope"], url)
+            aid = S.nid("A")
+            a = {"id": aid, "state": root, "role": "link", "name": name, "nth": 0, "url": url, "region": "main",
+                 "pos": 9999, "kind": "nav" if kind in ("click", "flow", "paginate", "low", "search") else kind,
+                 "depth": rst["depth"] + 1, "status": "pending", "reason": "", "needs": [], "retries": 0, "sd": 0,
+                 "flow": None, "disabled": False, "hidden": False, "new_apis": 0, "result": None,
+                 "token": f"route|{ut}", "created": now(), "route": True, "hidden_route": ut not in linked}
+            d["actions"][aid] = a
+            rst["actions"].append(aid)
+            if a["kind"] == "terminal":
+                a["status"] = "deferred_terminal"; d["terminal"].append(aid)
+            elif a["kind"] in ("destructive", "bulk"):
+                a["status"] = "deferred_late"; d["late"].append(aid)
+            elif a["kind"] == "out_of_scope":
+                a["status"] = "skipped"; a["reason"] = "out_of_scope"
+            else:
+                d["queue"].append(aid)
+            new_routes += 1
+    m["recon_rounds"] = m.get("recon_rounds", 0) + 1
+    m["recon_scripts"] = data.get("scripts", 0)
+    S.event("recon", scripts=data.get("scripts"), bytes=data.get("bytes"), goals_new=new_goals,
+            routes_new=new_routes, goals=len(d.get("goals", {})))
+    return new_goals, new_routes
+
+
+def run_recon(out, session):
+    rc, raw = pw(session, "eval", RECON_JS, timeout=180)
+    mres = re.search(r"###\s*Result\s*\n(.*?)(?:\n###\s|\Z)", raw or "", re.S)
+    try:
+        data = json.loads((mres.group(1) if mres else raw).strip())
+        if isinstance(data, str):
+            data = json.loads(data)
+    except Exception:
+        return f"RECON failed: {' '.join((raw or '').split())[:200]}"
+    save_new(os.path.join(out, "recon.json"), data)
+    with Store(out).locked() as S:
+        g, r = apply_recon(S, data)
+        total = len(S.d.get("goals", {}))
+    return (f"RECON scripts={data.get('scripts')} api_targets={total} (+{g}) routes_queued=+{r} "
+            f"(targets guide the crawl; they count only when a UI action sends them)")
+
+
+def script_count(session):
+    rc, raw = pw(session, "eval", SCRIPT_COUNT_JS)
+    m_ = re.search(r"###\s*Result\s*\n\s*(\d+)", raw or "")
+    return int(m_.group(1)) if m_ else 0
+
+
+def cmd_recon(args):
+    with Store(args.out).locked(write=False) as S0:
+        session = S0.m["session"]
+    print(run_recon(os.path.abspath(args.out), session))
+
+
+# ---- sessionStorage (apps keep basket ids, wizard state there; state-save does not) ----------
+SS_DUMP_JS = "(() => { try { return JSON.stringify(Object.entries(sessionStorage)); } catch (e) { return '[]'; } })()"
+
+
+def ss_path(state_file):
+    return state_file + ".session.json"
+
+
+def dump_session_storage(session, state_file):
+    rc, out = pw(session, "eval", SS_DUMP_JS)
+    items = extract_json_array(out or "")
+    if not isinstance(items, list):
+        return 0
+    items = [x for x in items if isinstance(x, list) and len(x) == 2]
+    path = ss_path(state_file)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        json.dump(items, f)
+    return len(items)
+
+
+def restore_session_storage(session, state_file):
+    path = ss_path(state_file)
+    if not os.path.exists(path):
+        return 0
+    try:
+        items = json.load(open(path))
+    except Exception:
+        return 0
+    if not items:
+        return 0
+    js = ("(() => { const d = " + json.dumps(items) + "; let n = 0; for (const [k, v] of d) "
+          "{ try { sessionStorage.setItem(k, v); n++; } catch (e) {} } return n; })()")
+    pw(session, "eval", js)
+    pw(session, "reload")
+    return len(items)
+
+
+def save_browser_state(session, state_file):
+    pw(session, "state-save", state_file)
+    return dump_session_storage(session, state_file)
+
+
+# ---- form engine ---------------------------------------------------------------------------
+FILE_BTN_RE = re.compile(r"\b(choose file|browse|upload|select (a )?file|attach|chọn tệp|tải lên|đính kèm)\b", re.I)
+CAPTCHA_FIELD_RE = re.compile(r"captcha|what is|security check|mã xác nhận", re.I)
+RESULT_FIELD_RE = re.compile(r"\b(result|kết quả)\b", re.I)
+
+
+def is_captcha_field(name, raw):
+    return bool(CAPTCHA_FIELD_RE.search(name or "") or
+                (RESULT_FIELD_RE.search(name or "") and re.search(r"captcha", raw or "", re.I)))
+EXPR_RE = re.compile(r"(?<![\w.])(\d{1,4}(?:\s*[-+*xX×/]\s*\d{1,4}){1,5})(?![\w.])")
+ERROR_TEXT_RE = re.compile(r"\b(required|invalid|must|please (enter|provide|select)|error|not valid|too short|"
+                           r"too long|bắt buộc|không hợp lệ|vui lòng)\b", re.I)
+OTP_FIELD_RE = re.compile(r"\b(otp|one[- ]time|2fa|two[- ]factor|totp|authenticator|verification code|"
+                          r"security token|mã xác thực|mã otp)\b", re.I)
+PLACEHOLDER_OPT_RE = re.compile(r"^\s*$|^(-+|select|choose|please select|chọn|--.*--)\b", re.I)
+
+
+def solve_captcha(raw):
+    """Answer a plain arithmetic challenge shown on the page ("What is 9+6*4 ?").
+    Looks right after a CAPTCHA / 'what is' label first; counters such as 0/160 are ignored."""
+    spots = [mm.end() for mm in re.finditer(r"captcha|what is|how much is|solve|tính", raw, re.I)]
+    windows = [raw[s:s + 400] for s in spots]
+    for win in windows:
+        for mm in EXPR_RE.finditer(win):
+            expr = mm.group(1).replace("x", "*").replace("X", "*").replace("×", "*")
+            if not re.fullmatch(r"[\d\s+\-*/]+", expr) or not re.search(r"[+\-*]", expr):
+                continue                           # needs + - or *: "0/160" or "12/30" are not challenges
+            try:
+                val = eval(expr, {"__builtins__": {}}, {})     # digits and + - * / only (checked above)
+            except Exception:
+                continue
+            if isinstance(val, float):
+                val = int(val) if val.is_integer() else round(val, 2)
+            return str(val)
+    return None
+
+
+def field_value(m, el, n, raw, variant=0):
+    """A valid, ordinary value for a form field, from its accessible name."""
+    run = re.sub(r"[^A-Za-z0-9-]", "", m["run_id"])[:24] or "run"
+    nm = (el.get("name") or "").lower()
+    role = el["role"]
+    pwd = "Swtest#2026pw" + ("x" if variant else "")
+    num = ["2", "1", "10", "100", "1000"][variant % 5]
+    longtext = f"SWTEST-{run}-{n} automated test note" + (" with a longer description for validation" if variant >= 2 else "")
+    rules = [
+        (r"e-?mail|correo|thư điện tử", f"swtest{n}{'v' if variant else ''}.{run.lower()}@example.com"),
+        (r"(confirm|repeat|retype|again|nhập lại).*(pass|mật)|(pass|mật).*(again|confirm|repeat|nhập lại)", pwd),
+        (r"pass(word|wort)?\b|mật khẩu|\bpin\b", pwd),
+        (r"card ?(number|no)|số thẻ", "4111111111111111"),
+        (r"\b(cvv|cvc|security code)\b", "123"),
+        (r"expir\w* ?month|\bmonth\b|tháng", "12"),
+        (r"expir\w* ?year|\byear\b|năm", "2030"),
+        (r"expir|mm ?/ ?yy", "12/30"),
+        (r"phone|mobile|\btel\b|số điện thoại|\bsđt\b", "5551234567" if not variant else "0912345678"),
+        (r"\bzip\b|postal|post ?code|mã bưu", "70000"),
+        (r"quantity|\bqty\b|amount|số lượng|\bcount\b|number of|số tiền", num),
+        (r"price|cost|giá", "10"),
+        (r"\bage\b|tuổi", "30"),
+        (r"\burl\b|website|homepage|\blink\b", "https://example.com/swtest"),
+        (r"\bdate\b|ngày|birthday|\bdob\b", "2026-12-31" if not variant else "12/31/2026"),
+        (r"\btime\b|giờ", "10:30"),
+        (r"user ?name|\blogin\b|tên đăng nhập|handle|nickname", f"swtest_{run.lower()}_{n}"),
+        (r"search|tìm", "apple"),
+        (r"comment|message|review|feedback|description|\bnote|nội dung|mô tả|tin nhắn|\btext\b|complain",
+         longtext),
+    ]
+    if is_captcha_field(nm, raw):
+        if m.get("lab_captcha") == "allow":
+            return solve_captcha(raw) or ""
+        return None
+    for rx, val in rules:
+        if re.search(rx, nm, re.I):
+            return val
+    if role == "spinbutton":
+        return num
+    return f"SWTEST-{run}-{n}" + ("-longer-value" if variant >= 2 else "")
+
+
+def native_options(raw, ref):
+    """Option names listed under a native <select> (combobox) in the snapshot."""
+    lines = raw.splitlines()
+    for i, line in enumerate(lines):
+        if f"[ref={ref}]" not in line:
+            continue
+        ind = len(line) - len(line.lstrip())
+        opts = []
+        for nxt in lines[i + 1:i + 120]:
+            if not nxt.strip():
+                continue
+            if len(nxt) - len(nxt.lstrip()) <= ind:
+                break
+            om = re.search(r'-\s+option\s+"((?:[^"\\]|\\.)*)"(.*)$', nxt)
+            if om:
+                opts.append((om.group(1).replace('\\"', '"'), "[selected" in om.group(2)))
+        return opts
+    return []
+
+
+def choose_option(S, session, el, raw, cur, variant=0):
+    opts = native_options(raw, el["ref"])
+    if opts:
+        good = [o for o, sel in opts if not sel and not PLACEHOLDER_OPT_RE.match(o)]
+        if good:
+            pw(session, "select", el["ref"], good[min(variant, len(good) - 1)])
+            return True
+        return False
+    rc, _ = pw(session, "click", el["ref"])
+    if rc != 0:
+        return False
+    time.sleep(0.6)
+    take_snapshot(session, cur)
+    els = parse_snapshot(open(cur, encoding="utf-8", errors="replace").read())
+    opts = [e for e in els if e["role"] == "option" and not e["disabled"] and not e["checked"]
+            and not PLACEHOLDER_OPT_RE.match(e["name"] or "")]
+    if not opts:
+        pw(session, "press", "Escape")
+        return False
+    pick = opts[min(variant, len(opts) - 1)]
+    pw(session, "click", pick["ref"])
+    time.sleep(0.4)
+    return True
+
+
+def click_file_button(session, ref, label):
+    """Click a file picker button and answer the chooser with a fitting test file."""
+    png, pdf = upload_files()
+    cmd = ["playwright-cli", f"-s={session}", *pw_argv(("click", ref), pw_env())]
+    rc, out = _pw_raw(cmd, 60)
+    if FILE_CHOOSER_RE.search(out or "") or "chooser" in (out or "").lower():
+        f = pdf if re.search(r"pdf|document|zip|tài liệu|complain|invoice|resume|cv", label or "", re.I) else png
+        _pw_raw(["playwright-cli", f"-s={session}", "upload", f], 60)
+        return True
+    return False
+
+
+def fill_form(S, session, a, cur, variant=0, submit_name=None):
+    """Fill every enabled field next to the action's control (same region: dialog or main).
+    Returns (n_filled, notes)."""
+    m = S.m if hasattr(S, "m") else S
+    raw = open(cur, encoding="utf-8", errors="replace").read()
+    els = parse_snapshot(raw)
+    target, _ = find_element(els, a) if a.get("role") not in ("goal",) else (None, [])
+    region = target["region"] if target else "main"
+    fields = [e for e in els if e["role"] in FIELD_ROLES and e["region"] == region and not e["disabled"]
+              and e["ref"] and not (e["role"] == "searchbox" and a.get("kind") != "search")]
+    if region == "main" and a.get("kind") != "search":
+        fields = [e for e in fields if not SEARCH_RE.search(e["name"] or "")
+                  and not (not e["name"] and e.get("box") and e["box"][1] < 72)]   # unnamed header search box
+    n, notes, radio_done = 0, [], any(e["role"] == "radio" and e["checked"] for e in fields)
+    seq = S.d["counters"].get("executed", 0) if hasattr(S, "d") else 0
+    for e in fields:
+        r = e["role"]
+        if r in ("textbox", "searchbox", "spinbutton"):
+            if e.get("value") and variant == 0:
+                continue                      # pre-filled (edit form, defaults): keep
+            val = field_value(m, e, seq * 10 + n, raw, variant)
+            if val is None or (val == "" and is_captcha_field(e["name"], raw)):
+                notes.append(f"captcha field '{e['name']}' left empty" +
+                             (" (lab_captcha=deny)" if val is None else " (no arithmetic challenge found)"))
+                continue
+            rc, out = pw(session, "fill", e["ref"], val)
+            if rc == 0:
+                n += 1
+        elif r == "combobox":
+            if choose_option(S, session, e, raw, cur, variant):
+                n += 1
+                raw = open(cur, encoding="utf-8", errors="replace").read() if os.path.exists(cur) else raw
+        elif r in ("checkbox", "switch"):
+            if not e["checked"]:
+                pw(session, "click", e["ref"])
+                n += 1
+        elif r == "radio":
+            if not radio_done:
+                pw(session, "click", e["ref"])
+                radio_done = True
+                n += 1
+        elif r == "slider":
+            pw(session, "click", e["ref"])          # a click sets a value (middle of the range)
+            n += 1
+    for e in els:
+        if e["region"] == region and e["ref"] and e["role"] in ("button", "clickable") and FILE_BTN_RE.search(e["name"] or "") \
+                and (e["name"] or "") != (submit_name or a.get("name")):
+            if click_file_button(session, e["ref"], (e["name"] or "") + " " + (a.get("name") or "")):
+                n += 1
+                notes.append("file uploaded")
+    return n, notes
+
+
+# ---- engine -----------------------------------------------------------------------------------
+FORM_KINDS = ("submit",)
+CLICK_KINDS = ("nav", "click", "paginate", "low", "flow", "subgoal", "terminal", "destructive", "bulk",
+               "modify", "toggle")
+RESOURCE_HINTS = [
+    ("basket_item", r"basket|cart|bag|giỏ"), ("address", r"address|địa chỉ"),
+    ("payment_card", r"card|payment|thẻ"), ("order", r"order|checkout|đơn"),
+    ("wishlist_item", r"wish|favou?rite|yêu thích"), ("review", r"review|rating|đánh giá"),
+    ("file_upload", r"upload|file|tệp"), ("comment", r"comment|bình luận"), ("ticket", r"ticket|complain"),
+]
+
+
+def help_push(out, act, why):
+    """Hand an action to the agent and let the engine continue with others."""
+    with Store(out).locked() as S:
+        d = S.d
+        a = d["actions"].get(act)
+        if not a:
+            return "?"
+        S.remove_everywhere(act)
+        helps = d.setdefault("help", [])
+        if len([x for x in helps if x in d["actions"]]) >= HELP_CAP:
+            a["status"] = "failed"; a["reason"] = "needs_agent"
+            S.log_issue(act, "needs_agent", why[:300] + " (HELP list full)")
+            return "FAILED"
+        a["status"] = "help"; a["help_why"] = why[:400]
+        if act not in helps:
+            helps.append(act)
+        return "HELP"
+
+
+def auto_produce(out, act, harvest_text):
+    """A 2xx create/update call -> the matching resource exists now (wakes parked actions)."""
+    made = []
+    for mm in re.finditer(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH)\s+(\S+)\s+\[(\d{3})\]", harvest_text, re.M):
+        meth, path, code = mm.group(1), mm.group(2), int(mm.group(3))
+        if code >= 300 or AUTH_PATH_RE.search(path):
+            continue
+        res = next((r for r, rx in RESOURCE_HINTS if re.search(rx, path, re.I)), None) or noun_of(path)
+        if res and res not in made:
+            made.append(res)
+    if not made:
+        return []
+    with Store(out).locked() as S:
+        d = S.d
+        for res in made:
+            d["resources"][res] = d["resources"].get(res, 0) + 1
+            lst = d["producers"].setdefault(res, [])
+            src = d["actions"].get(act, {}).get("clone_of") or act
+            if src not in lst:
+                lst.insert(0, src)
+            woke = wake(S, res)
+            S.event("produce", resource=res, by=act, auto=True, woke=woke)
+    return made
+
+
+def mark_consumers(out, cur):
+    """Our marker (SWTEST-<run>-n) shows up on this screen: it displays data a form created, so its
+    remaining controls get a bonus (inter-state dependency, Black Widow)."""
+    try:
+        raw = open(cur, encoding="utf-8", errors="replace").read()
+    except OSError:
+        return
+    with Store(out).locked(write=False) as S0:
+        run = re.sub(r"[^A-Za-z0-9-]", "", S0.m["run_id"])[:24]
+        at = S0.d.get("at")
+        flagged = (S0.d["states"].get(at) or {}).get("consumer")
+    if at and not flagged and f"SWTEST-{run}-".lower() in raw.lower():
+        with Store(out).locked() as S:
+            sid = S.d["states"][at].get("alias_of") or at
+            S.d["states"][sid]["consumer"] = True
+            S.event("consumer_state", state=sid)
+
+
+def _ref_of(loc):
+    mref = re.match(r"REF (\S+)(?: DISABLED)?(?: candidates=\d+)?$", (loc or "").splitlines()[0] if loc else "")
+    return (mref.group(1), "DISABLED" in loc.splitlines()[0]) if mref else (None, False)
+
+
+# kinds worth the agent's time when the engine fails; the others are retried once in the final pass
+HELP_KINDS = ("submit", "flow", "subgoal", "modify", "destructive", "terminal", "goal")
+
+
+def blocked(out, act, reason, why, res, label):
+    """Human verification (OTP, image CAPTCHA): logged, never handed to the agent."""
+    with Store(out).locked() as S:
+        a = S.d["actions"][act]
+        S.remove_everywhere(act)
+        a["status"] = "failed"; a["reason"] = reason
+        S.log_issue(act, reason, why)
+    res["line"] = f"RUN {label} -> {reason} ({why[:100]})"
+    return res
+
+
+def defer_action(out, act, why, res, label, help_kind=False):
+    with Store(out).locked() as S:
+        a = S.d["actions"][act]
+        S.remove_everywhere(act)
+        if a.get("retries", 0) >= 1 and help_kind:
+            pass
+        elif a.get("retries", 0) >= 1:
+            a["status"] = "failed"; a["reason"] = "inactive_unknown"
+            S.log_issue(act, "inactive_unknown", why)
+            res["line"] = f"RUN {label} -> failed ({why[:100]})"
+        else:
+            a["status"] = "inactive_unknown"; a["evidence"] = why[:400]; a["detail"] = why[:200]
+            S.d["waiting"].append(act)
+            res["line"] = f"RUN {label} -> deferred to the final pass ({why[:100]})"
+            res["note"] = ""
+            return res
+    if help_kind and a.get("retries", 0) >= 1:
+        r = help_push(out, act, why)
+        res["help"] = why
+        res["line"] = f"RUN {label} -> {r}: {why[:160]}"
+        return res
+    res["note"] = ""
+    return res
+
+
+def reopen_and_locate(out, session, nx, act, cur):
+    """A click timed out (the control sits in a menu/panel that closed, or behind a backdrop):
+    close what is open, replay the way to the screen, locate again."""
+    pw(session, "press", "Escape")
+    r = _captured(cmd_restore, argparse.Namespace(out=out, to=nx["state"], action=act))
+    if not r.startswith("MATCH"):
+        return None
+    loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+    ref, disabled = _ref_of(loc)
+    return None if disabled else ref
+
+
+def engine_step(out, nx):
+    """Execute one action handed out by `next`. Returns dict(line, new, stop, help)."""
+    act, kind = nx["action"], nx.get("kind")
+    with Store(out).locked(write=False) as S0:
+        a = dict(S0.d["actions"][act])
+        session, settle, phase = S0.m["session"], S0.m["settle"], S0.m["phase"]
+        orig_kind = (S0.d["actions"].get(a.get("clone_of") or "") or {}).get("kind")
+    cur = os.path.join(out, "snaps", "current.yaml")
+    label = f"{act} {kind} {a['role']} \"{(a.get('name') or '')[:48]}\""
+    res = {"line": "", "new": [], "stop": None, "help": None, "note": ""}
+
+    def to_help(why):
+        r = help_push(out, act, why)
+        res["help"] = why
+        res["line"] = f"RUN {label} -> {r}: {why[:160]}"
+        return res
+
+    if kind == "goal":
+        return to_help(a.get("help_why") or "goal task")
+    login_link = a["role"] == "link" and a.get("url") and S0.m.get("login_url_re") and \
+        re.search(S0.m["login_url_re"], str(a["url"]), re.I)
+    if login_link or (kind in ("submit", "flow", "subgoal", "click") and LOGIN_SUBMIT_RE.search(a.get("name") or "")
+                      and not SIGNUP_RE.search(a.get("name") or "") and a["role"] != "link"):
+        # a login form while logged in: submitting it with made-up data could switch the browser to
+        # another account. The run logs in only with ACCOUNT (the login API is already recorded).
+        with Store(out).locked() as S:
+            b = S.d["actions"][act]
+            b["status"] = "skipped"; b["reason"] = "login_form_skipped"
+            S.log_issue(act, "login_form_skipped", "login form during the crawl: never submitted with other data")
+        res["line"] = f"RUN {label} -> skipped (login form)"
+        return res
+    if kind == "terminal" and PASSWORD_RE.search(a.get("name") or ""):
+        return to_help("password change needs the real password: open it, enter the CURRENT password and the "
+                       "SAME password as the new one (the account stays usable); if the app refuses an unchanged "
+                       f"password: `CS fail {act} --reason terminal_not_allowed`")
+    if "RELOGIN_FIRST" in (nx.get("flags") or []):
+        r = _captured(cmd_relogin, argparse.Namespace(out=out))
+        if not r.startswith("RESTORED") and "RESTORED" not in r:
+            help_push(out, act, "session could not be restored from auth.json")
+            res["stop"] = ("RUN STOPPED NEED_LOGIN: log in through the UI with ACCOUNT, `CS pw -- state-save "
+                           f"{os.path.join(out, 'auth.json')}`, `CS session --event restored`, then `CS run` again.")
+            return res
+    how = ""
+    # 1) navigate (a route read from the client code has no control on any screen: always open it)
+    if nx.get("direct") and (a.get("route") or not nx.get("at_ok")):
+        pw(session, "goto", nx["direct"])
+        time.sleep(settle)
+        dismiss_overlays(session, settle)
+        how = "direct"
+    else:
+        if not nx.get("at_ok"):
+            r = _captured(cmd_restore, argparse.Namespace(out=out, to=nx["state"], action=act))
+            if r.startswith("SESSION_LOST"):
+                # only a lost session justifies a relogin (a drifted screen does not: it costs ~10 s)
+                _captured(cmd_relogin, argparse.Namespace(out=out))
+                r = _captured(cmd_restore, argparse.Namespace(out=out, to=nx["state"], action=act))
+            if not r.startswith("MATCH"):
+                if a.get("retries", 0) < 1:
+                    with Store(out).locked() as S:
+                        b = S.d["actions"][act]
+                        b["retries"] += 1; b["status"] = "pending"
+                        S.remove_everywhere(act)
+                        S.d["queue"].append(act)      # try again later from a different starting point
+                    res["line"] = f"RUN {label} -> requeued (restore: {' '.join(r.split())[:100]})"
+                    return res
+                return to_help("restore failed: " + " ".join(r.split())[:200])
+        elif not (os.path.exists(cur) and time.time() - os.path.getmtime(cur) < 8):
+            take_snapshot(session, cur)       # the last harvest's snapshot is still fresh otherwise
+        loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+        ref, disabled = _ref_of(loc)
+        if not ref:
+            take_snapshot(session, cur)
+            loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+            ref, disabled = _ref_of(loc)
+        if not ref:
+            # hidden in a long page / lazy list: scroll, look again
+            pw(session, "eval", "window.scrollTo(0, document.body.scrollHeight)")
+            time.sleep(0.8)
+            take_snapshot(session, cur)
+            loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+            ref, disabled = _ref_of(loc)
+        if not ref:
+            if kind not in HELP_KINDS:
+                return defer_action(out, act, "control not found: " + " ".join(loc.split())[:160], res, label)
+            return to_help("control not found on the screen: " + " ".join(loc.split())[:200])
+        is_form = kind in FORM_KINDS or (kind in ("subgoal", "modify") and orig_kind == "submit")
+        if not is_form and kind in ("modify", "subgoal", "flow") and disabled:
+            is_form = True                     # e.g. 'Continue' enabled only once a radio/field is set
+        if kind == "search":
+            pw(session, "fill", ref, field_value(S0.m, {"name": "search", "role": "searchbox"}, 0, ""))
+            pw(session, "press", "Enter")
+            how = "search"
+        elif kind == "select":
+            raw = open(cur, encoding="utf-8", errors="replace").read()
+            el = next((e for e in parse_snapshot(raw) if e["ref"] == ref), None)
+            ok = el and choose_option(S0, session, el, raw, cur)
+            how = "select" if ok else "select-none"
+        elif is_form:
+            raw0 = open(cur, encoding="utf-8", errors="replace").read()
+            otp = [e for e in parse_snapshot(raw0) if e["role"] in ("textbox", "spinbutton")
+                   and OTP_FIELD_RE.search(e["name"] or "")]
+            if otp:
+                return blocked(out, act, "blocked_mfa", f"one-time code field '{otp[0]['name'][:60]}'", res, label)
+            with Store(out).locked(write=False) as S1:
+                n, notes = fill_form(S1, session, a, cur)
+            take_snapshot(session, cur)
+            loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+            ref, disabled = _ref_of(loc)
+            if ref and disabled and any("captcha" in x for x in notes):
+                return blocked(out, act, "blocked_captcha", "; ".join(notes)[:200], res, label)
+            for v in (1, 2, 3):                 # other values: number ranges, longer texts...
+                if not (ref and disabled):
+                    break
+                with Store(out).locked(write=False) as S1:
+                    fill_form(S1, session, a, cur, variant=v)
+                take_snapshot(session, cur)
+                loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+                ref, disabled = _ref_of(loc)
+            if not ref:
+                return to_help("form control vanished after filling: " + " ".join(loc.split())[:160])
+            if disabled:
+                return to_help(f"stays DISABLED after filling {n} field(s): data missing (empty list/basket?) "
+                               f"or a field the engine cannot fill" + (f"; {'; '.join(notes)}" if notes else ""))
+            how = f"form {n} field(s)" + (f", {'; '.join(notes)}" if notes else "")
+            rc, out_ = pw(session, "click", ref)
+            if rc != 0 and INTERCEPT_RE.search(out_ or "") and dismiss_overlays(session, settle, force=True):
+                rc, out_ = pw(session, "click", ref)
+            if rc != 0:
+                return defer_action(out, act, "click failed: " + " ".join((out_ or "").split())[:160], res, label,
+                                    help_kind=True)
+        else:
+            if disabled:
+                if kind not in HELP_KINDS:
+                    return defer_action(out, act, "disabled when tried", res, label)
+                return to_help("control is DISABLED (data missing or a choice to make first)")
+            rc, out_ = pw(session, "click", ref)
+            if rc != 0 and INTERCEPT_RE.search(out_ or "") and dismiss_overlays(session, settle, force=True):
+                rc, out_ = pw(session, "click", ref)
+            if rc != 0:
+                ref = reopen_and_locate(out, session, nx, act, cur)
+                if ref:
+                    rc, out_ = pw(session, "click", ref)
+            if rc != 0:
+                return defer_action(out, act, "click failed: " + " ".join((out_ or "").split())[:160], res, label,
+                                    help_kind=kind in HELP_KINDS and kind not in ("modify", "destructive"))
+            how = "click"
+    # 2) harvest (+ dialogs, session)
+    h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+    if h.startswith("DIALOG_OPEN") or "\nDIALOG_OPEN" in h:
+        accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
+        pw(session, "dialog-accept" if accept else "dialog-dismiss")
+        h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+    wrote = re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M)
+    stayed = bool(re.search(r"^RESULT SAME", h, re.M))
+    if how.startswith("form") and not wrote and stayed:
+        # nothing was written: a validation message? one more round with other values
+        if ERROR_TEXT_RE.search(open(cur, encoding="utf-8", errors="replace").read()):
+            with Store(out).locked(write=False) as S1:
+                fill_form(S1, session, a, cur, variant=1)
+            take_snapshot(session, cur)
+            loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+            ref, disabled = _ref_of(loc)
+            if ref and not disabled:
+                pw(session, "click", ref)
+                h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+            if not re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M):
+                return to_help("form sent no write call after two attempts (validation message on screen)")
+    new = [l.strip()[6:] for l in h.splitlines() if l.strip().startswith("+ NEW")]
+    res["new"] = new
+    made = auto_produce(out, act, h)
+    mark_consumers(out, cur)
+    rline = next((l for l in h.splitlines() if l.startswith("RESULT")), "RESULT ?")
+    res["line"] = (f"RUN {label} ({how}) -> {rline[7:].split(' url=')[0]}" +
+                   (f" | + {'; '.join(new)}" if new else "") + (f" | produced {','.join(made)}" if made else ""))
+    if re.search(r"^SESSION LOST", h, re.M):
+        _captured(cmd_session, argparse.Namespace(out=out, event="lost", action=act))
+        r = _captured(cmd_relogin, argparse.Namespace(out=out))
+        if "RESTORED" not in r:
+            res["stop"] = ("RUN STOPPED NEED_LOGIN: the session was lost and auth.json no longer works. Log in "
+                           f"through the UI with ACCOUNT, `CS pw -- state-save {os.path.join(out, 'auth.json')}`, "
+                           "`CS session --event restored`, then `CS run` again.")
+        else:
+            res["note"] = "session lost -> restored"
+    if re.search(r"^SESSION ENDED", h, re.M):
+        res["note"] = "final logout"
+    if re.search(r"^ERROR", h, re.M):
+        res["note"] = " ".join(h.split())[:200]
+    return res
+
+
+def cmd_run(args):
+    """The v3 engine: runs actions until the time/action budget, DONE, or work only the agent can do."""
+    out = os.path.abspath(args.out)
+    t0 = time.time()
+    deadline = t0 + args.seconds
+    with Store(out).locked(write=False) as S0:
+        session = S0.m["session"]
+        rounds = S0.m.get("recon_rounds", 0)
+        apis0 = len(S0.d["apis"])
+    if not args.no_recon and rounds == 0:
+        print(run_recon(out, session))
+    scripts_seen = script_count(session) if not args.no_recon else 0
+    done, quiet, helps, stopped = 0, 0, 0, None
+    while time.time() < deadline and done < args.max:
+        line = _captured(cmd_next, argparse.Namespace(out=out, at=None))
+        try:
+            nx = json.loads(line.splitlines()[-1])
+        except (ValueError, IndexError):
+            print(f"NEXT {line}")
+            stopped = "next failed"
+            break
+        if nx.get("cmd") == "HELP":
+            stopped = (f"RUN HELP {nx.get('pending')} action(s) need you before the terminal phase: run `CS help` "
+                       f"and handle each one (it prints the same lines as `CS step`), until `NO_HELP`; then `CS run`.")
+            break
+        if nx.get("cmd") != "ACT":
+            stopped = "RUN DONE: next is DONE. Run `CS report`."
+            break
+        try:
+            r = engine_step(out, nx)
+        except SystemExit:
+            raise
+        except Exception as e:                      # never let one odd page end the whole slice
+            import traceback
+            with open(os.path.join(out, "tmp", "engine_errors.log"), "a") as fe:
+                fe.write(f"{now()} {nx.get('action')}\n{traceback.format_exc()}\n")
+            help_push(out, nx["action"], f"engine error: {type(e).__name__}: {str(e)[:160]}")
+            r = {"line": f"RUN {nx['action']} -> HELP (engine error {type(e).__name__})", "new": [], "help": 1}
+        done += 1
+        if r.get("help"):
+            helps += 1
+        if args.verbose or r.get("new") or r.get("note") or r.get("help"):
+            print(r["line"] + (f" [{r['note']}]" if r.get("note") else ""))
+            quiet = 0
+        else:
+            quiet += 1
+        if r.get("stop"):
+            stopped = r["stop"]
+            break
+        if not args.no_recon and done % 25 == 0:
+            n_ = script_count(session)
+            if n_ > scripts_seen:             # lazy-loaded bundles: more targets and routes
+                scripts_seen = n_
+                print(run_recon(out, session))
+    with Store(out).locked(write=False) as S1:
+        d = S1.d
+        pend = [x for x in d.get("help", []) if x in d["actions"] and d["actions"][x]["status"] == "help"]
+        miss = missing_goals(d)
+        line = (f"RUN SUMMARY actions={done} new_apis={len(d['apis']) - apis0} apis={len(d['apis'])} "
+                f"help_pending={len(pend)} targets_missing={len(miss)}/{len(d.get('goals', {}))} "
+                f"phase={S1.m['phase']} elapsed={int(time.time() - t0)}s")
+    print(line)
+    if os.environ.get("CRAWL_PROFILE"):
+        top = sorted(PW_STATS.items(), key=lambda kv: -kv[1][1])[:8]
+        print("PROFILE " + " ".join(f"{k}={v[0]}x/{v[1]:.0f}s" for k, v in top))
+    if stopped:
+        print(stopped)
+    elif done >= args.max or time.time() >= deadline:
+        print("RUN PAUSED (budget of this call): run `CS run` again." +
+              (" HELP items are waiting too: you may handle them now with `CS help`." if pend else ""))
+
+
+def cmd_help(args):
+    """Give the agent one action the engine could not do (or list / waive them)."""
+    out = os.path.abspath(args.out)
+    with Store(out).locked() as S:
+        d = S.d
+        helps = [x for x in d.get("help", []) if x in d["actions"] and d["actions"][x]["status"] == "help"]
+        d["help"] = helps
+        if args.list:
+            for x in helps:
+                a = d["actions"][x]
+                print(f"{x}\t{a['kind']}\t{a['role']} \"{(a['name'] or '')[:50]}\"\t{a.get('help_why', '')[:160]}")
+            print(f"HELP pending={len(helps)}")
+            return
+        if args.waive:
+            for x in helps:
+                a = d["actions"][x]
+                a["status"] = "failed"; a["reason"] = "goal_not_reached" if a["kind"] == "goal" else "needs_agent"
+                S.log_issue(x, a["reason"], "waived: " + a.get("help_why", "")[:300])
+            d["help"] = []
+            print(f"OK waived {len(helps)} HELP item(s); `CS run` continues to the end")
+            return
+        if not helps:
+            print("NO_HELP nothing is waiting. Run `CS run`.")
+            return
+        act = helps.pop(0)
+        d["help"] = helps
+        a = d["actions"][act]
+        why = a.get("help_why", "")
+        if a["kind"] == "goal":
+            a["status"] = "running"
+            sid, url = a["state"], d["states"][a["state"]]["url"]
+            goal = d["goals"].get(a.get("goal") or "", {})
+        else:
+            a["status"] = "pending"
+            S.remove_everywhere(act)
+            d["stack"].append(act)
+            goal = None
+    print(f"HELP {act} ({len(helps)} more after this) why: {why}")
+    if goal is not None:
+        r = _captured(cmd_restore, argparse.Namespace(out=out, to=sid, action=None))
+        print(f"RESTORE {r}")
+        print(f"GOAL {act}: make the application send {goal.get('method')} {goal.get('path')} through its UI "
+              f"(start around {url}; the target came from the client-side code). Use `CS pw -- ...` to open "
+              f"menus, pages, forms and fill them; then `CS harvest --action {act}` (it records everything the UI "
+              f"sent). If no UI feature sends it: `CS fail {act} --reason goal_not_reached --detail \"<why>\"`. "
+              f"Then `CS help` again.")
+        return
+    cmd_step(argparse.Namespace(out=out))
+    print(f"Execute it (SKILL.md section 4), close it with one verdict (`CS harvest --action {act}` / `fail` / "
+          f"`need` / ...), then `CS help` again.")
+
+
+def cmd_release(args):
+    """The worker is ending (budget, wrap-up): the next worker may take the ledger over at once."""
+    with Store(args.out).locked() as S:
+        S.m["session_ts"] = 0
+        for x, b in S.d["actions"].items():
+            if b["status"] == "running" and b["kind"] != "goal":
+                b["status"] = "pending"
+                S.remove_everywhere(x)
+                S.d["stack"].append(x)
+    print("OK released: another worker can continue this ledger now")
+
+
+
 def main():
     p = argparse.ArgumentParser(prog="crawlstate.py", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -3541,9 +4662,16 @@ def main():
     s = sp.add_parser("init", help="create a new run")
     s.add_argument("--role", required=True); s.add_argument("--rank", type=int, default=0)
     s.add_argument("--target", required=True); s.add_argument("--scope", required=True)
-    s.add_argument("--strategy", default="bfs_dfs", choices=["bfs_dfs", "bfs", "dfs", "best_first"])
+    s.add_argument("--strategy", default="coverage", choices=["coverage", "bfs_dfs", "bfs", "dfs", "best_first"],
+                   help="coverage (v3 default): scored pick (novelty, learned gain, API targets, random share); "
+                        "flows still run depth-first")
     s.add_argument("--destructive", default="late", choices=["late", "skip", "inline", "free"])
     s.add_argument("--allow-password-change", action="store_true")
+    s.add_argument("--allow-account-delete", action="store_true",
+                   help="free mode: run 'delete account' as the very last action (after logout + relogin)")
+    s.add_argument("--lab-captcha", default="deny", choices=["deny", "allow"],
+                   help="allow: the engine answers plain arithmetic CAPTCHAs (deliberately vulnerable labs)")
+    s.add_argument("--epsilon", type=float, default=0.15, help="share of random picks (coverage strategy)")
     s.add_argument("--no-anon-sweep", action="store_true",
                    help="do not crawl the logged-out pages (sign-up, login page) after the final logout")
     s.add_argument("--anon-actions", type=int, default=25, help="action budget of the anonymous sweep")
@@ -3594,6 +4722,25 @@ def main():
 
     s = sp.add_parser("step", help="loop steps 1-3 in one call: next, relogin/restore/direct, fresh locate")
     s.set_defaults(fn=cmd_step)
+
+    s = sp.add_parser("run", help="v3 engine: execute actions (clicks, forms, selects, dialogs) until the time "
+                                  "budget, DONE, or work only the agent can do (HELP)")
+    s.add_argument("--seconds", type=int, default=270, help="time budget of this call")
+    s.add_argument("--max", type=int, default=400, help="action budget of this call")
+    s.add_argument("--no-recon", action="store_true", help="do not read API targets/routes from the client JS")
+    s.add_argument("--verbose", action="store_true", help="one line per action (default: only actions with news)")
+    s.set_defaults(fn=cmd_run)
+
+    s = sp.add_parser("help", help="one action the engine handed to the agent (same output as `step`)")
+    s.add_argument("--list", action="store_true"); s.add_argument("--waive", action="store_true",
+                                                                  help="give up all pending HELP items (logged)")
+    s.set_defaults(fn=cmd_help)
+
+    s = sp.add_parser("recon", help="read API targets and SPA routes from the client-side JavaScript")
+    s.set_defaults(fn=cmd_recon)
+
+    s = sp.add_parser("release", help="the worker ends: let the next worker take the ledger over at once")
+    s.set_defaults(fn=cmd_release)
 
     s = sp.add_parser("auto", help="autopilot plain clicks/links until something needs judgment (HANDOFF)")
     s.add_argument("--max", type=int, default=25)

@@ -1,42 +1,42 @@
 ---
 name: api-recon
-description: Invoke this skill when collecting a website's API endpoints. Use to crawl an authenticated web application through its UI within authorized scope and inventory every backend API the UI triggers (GET/POST/PUT/PATCH/DELETE), one role at a time. BFS across the app, DFS inside multi-step flows, resolves data dependencies between flows, edits/deletes only data the run itself created (browser write guard), never logs out before the end, and records every flow that could not be completed. Inventory only, no exploitation.
+description: Invoke this skill when collecting a website's API endpoints. Use to crawl an authenticated web application through its UI within authorized scope and inventory every backend API the UI triggers (GET/POST/PUT/PATCH/DELETE), one role at a time. A deterministic engine (`CS run`) clicks, fills forms, picks options and confirms dialogs by itself, chooses the next action by expected API gain (targets read from the client-side JavaScript, learned gain per control kind, a random share) and hands the agent only what it cannot do (HELP). Flows run depth-first, data dependencies are resolved, logout always comes last, and every flow that could not be completed is recorded. Inventory only, no exploitation.
 allowed-tools: Bash(playwright-cli:*) Bash(python3:*) Bash(mkdir:*) Bash(cp:*) Bash(ls:*) Bash(cat:*) Bash(head:*) Bash(tail:*) Bash(grep:*) Bash(jq:*) Bash(sleep:*) Bash(find:*) Bash(echo:*)
 ---
 
-# UI API crawler v2 (BFS/DFS, dependency-aware, session-safe)
+# UI API crawler v3 (coverage-guided engine, dependency-aware, session-safe)
 
 You operate the target web app through its UI like a real user of ONE role and
 record every API call the UI makes. The goal is a complete, reproducible API
 inventory for that role. You are not testing for vulnerabilities.
 
-Work is split between you and a bundled state ledger, `scripts/crawlstate.py`:
+Work is split between you and a bundled engine + state ledger, `scripts/crawlstate.py`:
 
-| The ledger (script) does | You (the agent) do |
+| The engine (`CS run`) does, with no turn of yours | You (the agent) do |
 |---|---|
-| Applies the crawl algorithm: BFS queue, DFS stack, phases | Execute each action in the browser |
-| Remembers every screen and control, de-duplicates | Fill forms with valid data |
-| Orders controls top→bottom, left→right | Diagnose disabled / hidden controls |
-| Parks blocked actions, wakes them when data exists | Decide what data a blocked flow needs |
-| Keeps logout & co. for the very end | Recognise session loss and log back in |
-| Records every id the run creates; blocks writes to anything else in the browser | Pick the row/item you created before editing or deleting |
-| Writes `failed_flows.jsonl` and the reports | Choose the failure reason and evidence |
+| Reads API targets and SPA routes from the client-side JavaScript the browser loaded (recon) | Log in through the UI (setup, and when `NEED_LOGIN`) |
+| Picks the next action by score: new controls, kinds that brought APIs so far, closeness to API targets not yet sent, plus a random share; flows depth-first | Handle the HELP items the engine hands you (`CS help`): forms it could not get accepted, controls it could not find or enable, API targets nobody reached |
+| Clicks, follows links, fills and submits forms, picks options, answers file pickers and confirm dialogs, restores screens, re-logs in from the saved state | Decide what data a blocked flow needs (`need`) |
+| Remembers every screen and control, de-duplicates (also toolbar controls inside flows) | Diagnose a control that stays disabled or hidden |
+| Parks blocked actions, wakes them when data exists (it records created data itself) | Choose the failure reason and evidence |
+| Keeps logout & co. for the very end, writes `failed_flows.jsonl` and the reports | |
 
 **Never** keep the crawl tree in your head and never edit `state.json` by hand.
-Ask the ledger (`next`) what to do, do it, report back (`harvest`). Repeat.
+Run the engine (`CS run`), handle what it hands you (`CS help`), run it again.
 
 ## 0. Hard rules
 
 1. **Scope.** Only interact with hosts in `SCOPE`. Off-scope navigation is undone automatically by `harvest`; never follow it on purpose.
-2. **One role, one account** per run. Use only `ACCOUNT`. Do not register extra accounts.
+2. **One role, one account** per run. Log in only with `ACCOUNT`. With `DESTRUCTIVE=free` the engine may submit a sign-up form (its API is part of the inventory), but never logs in with the new account; login forms met during the crawl are skipped.
 3. **Never end the session early.** Logout, sign out, change password, delete/deactivate account, revoke sessions are deferred by the ledger to the terminal phase. If you meet another control that would end the session, do not click it: `CS terminal <A>`.
 4. **Inventory only.** No payloads, no fuzzing, no ID guessing, no brute force. Fill forms with *valid, ordinary* data whose only purpose is to make the real API call fire.
-5. **Edit or delete only data this run created** (§7), unless `DESTRUCTIVE=free` (§7.1: disposable lab, full coverage). In `late` mode: edit/delete controls are deferred to the late phase and run under the strict browser write guard. Bulk actions ("delete all", "empty basket"…) are never executed. A pre-filled form of an existing record is an edit: `CS modify <A>`, do not submit it in the crawl phase.
+5. **Edits and deletes.** `DESTRUCTIVE=free` (lab, `write_policy=lab_full`): any record may be edited or deleted, no ownership check (§7.1). Otherwise only data this run created (§7): in `late` mode edit/delete controls are deferred to the late phase and run under the strict browser write guard, bulk actions are never executed, and a pre-filled form of an existing record is an edit (`CS modify <A>`).
 6. **No CAPTCHA/MFA solving.** Detect and log it (`blocked_captcha` / `blocked_mfa`). Exception: §6, lab arithmetic challenge when `LAB_CAPTCHA=allow`.
 7. **Token discipline.** Never print snapshots, request bodies or `state.json` into the conversation. The ledger reads files; you read its one-line answers.
 8. **Every action ends with exactly one of:** `harvest`, `retry`, `need`, `defer`, `mark`, `fail`, `terminal`. An action left without a verdict shows up as a warning in the report.
 
 9. **One ledger per run.** Run `init` exactly once per `<OUT>`. Never re-run it, never move, rename or delete `state.json` or any file in `<OUT>`, never write your own crawl script. If a `CS` command fails or is unknown, read its message and §G of reference.md; if it still fails, stop and report the exact error instead of improvising.
+10. **Client-side JavaScript may be used to choose what to explore; every API must still be triggered by a real UI action.** The engine's recon reads the scripts the browser already loaded and turns API-looking paths into targets and SPA routes into pages to open. A target counts only when a UI action sends it. Never call an endpoint yourself (no curl, no `fetch` in `eval`, no scripts against the target).
 
 ## 1. Run configuration (read from the task description)
 
@@ -50,7 +50,7 @@ Ask the ledger (`next`) what to do, do it, report back (`harvest`). Repeat.
 | `RUN_ID` | `jshop-01` | shared by all role runs of one campaign |
 | `LAB` | `yes` | disposable lab you may reset |
 | `DESTRUCTIVE` | `late` / `skip` / `free` | edit & delete controls: `late` = at the end, only on data this run created (§7); `skip` = never; `free` = lab coverage mode: edits run inline, deletes and bulk actions run at the end on ANY record, no guard (§7.1) |
-| `LAB_CAPTCHA` | `deny` (default) / `allow` | see §6 |
+| `LAB_CAPTCHA` | `deny` (default) / `allow` | `allow`: the engine answers plain arithmetic CAPTCHAs (§6); default `allow` when `write_policy=lab_full` |
 | `MAX_ACTIONS` / `MAX_DEPTH` | `600` / `8` | budget |
 | `ANON_SWEEP` | `yes` (default) / `no` | crawl the logged-out pages after the final logout (§8.1); `no` → `init --no-anon-sweep` |
 
@@ -139,8 +139,8 @@ go through it. In this mode the rules below replace the matching parts of §1–
      the project's allowed POST paths (`write_allow` lists the current ones).
    - `lab_full` (the operator opted the project into lab writes): GET, HEAD, POST,
      PUT, PATCH, DELETE and OPTIONS are forwarded to the target on every in-scope
-     path (disposable lab). Use `--destructive free` unless the task says otherwise,
-     and crawl normally.
+     path (disposable lab). Use `--destructive free --lab-captcha allow` unless the
+     task says otherwise, and crawl normally.
    - Either policy: WebSocket to an `http://` target is refused by the proxy (apps
      like socket.io fall back to HTTP polling, which is inventoried); `wss://` works.
      Request bodies above 16 MiB are refused.
@@ -150,6 +150,9 @@ go through it. In this mode the rules below replace the matching parts of §1–
    The ledger follows the new session name by itself.
 7. **Finish** as in §9, with `CS pw -- close` instead of `PW close`. Report `OUT`
    and the proxy identity line from step 1 (it holds no secret).
+8. **Ending an intent before the crawl is done** (you are told to wrap up, or your
+   budget is nearly used): run `CS release` as your last ledger command. The next
+   worker can then continue at once instead of waiting 4 minutes for the ledger.
 
 ## 2. Setup (once per role run)
 
@@ -162,12 +165,13 @@ this role run is already initialised: **never run `init` again** (not even
 `PW open <TARGET_URL>` (if it answers that the session is already open, just continue) →
 `CS relogin` (on `NEED_LOGIN`: log in through the UI, `PW state-save <OUT>/auth.json`,
 `CS session --event restored`) → `CS guard on` → `CS status` → continue the loop (§3)
-with `CS next`.
+with `CS run`. `relogin` also restores the tab's sessionStorage saved next to `auth.json`
+(basket ids, wizard state), so the app behaves as right after the login.
 
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "2.10"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.0"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```
@@ -189,7 +193,7 @@ PW open <TARGET_URL>
 CS init --role <ROLE> --rank <ROLE_RANK> --run-id <RUN_ID> --target <TARGET_URL> \
    --scope <SCOPE> --session <SES> --auth-marker "<marker>" \
    --destructive <late|skip|free> --max-actions <MAX_ACTIONS> --max-depth <MAX_DEPTH> \
-   [--reference <REFERENCE>]
+   [--lab-captcha allow] [--reference <REFERENCE>]
 CS guard on
 PW state-save <OUT>/auth.json
 CS harvest
@@ -202,29 +206,57 @@ fake request that never reaches the server. Read its answer and remember it:
 localStorage entries). If it prints `WARN auth marker is NOT visible`, pick another marker and
 run `init --force` once; otherwise the stored keys are used for session checks.
 `CS harvest` with no `--action` registers the current screen as the root and
-records the requests made so far (the login API included).
+records the requests made so far (the login API included). `PW state-save` also
+saves the tab's sessionStorage next to the state file.
 If the browser session is ever re-opened (`PW open`), run `CS guard on` again.
 
 ## 3. The loop
 
-Repeat until `next` says `DONE`. **Start every round with `CS auto`** (autopilot): it
-runs plain clicks and links by itself (next → restore → locate → click → harvest) and
-prints one `AUTO A12 click … -> NEW S7 … | GET /api/…` line per action, with no turn of
-yours in between. It stops with:
-- `HANDOFF <A> …` — that action needs you (form, submit, flow, edit/delete, hint,
-  NOTFOUND, MISMATCH, failed click). The lines above it are exactly what `CS step` would
-  print: execute the action (step 4), `CS harvest --action <A>`, then `CS auto` again.
-- the full harvest output + `AUTO stopped` — react to it (§3.2: lost session, dialog,
-  no request…), then `CS auto` again.
-- `AUTO paused after N` — run `CS auto` again. `next is DONE` — the crawl is finished.
+```text
+1. timeout 330 CS run --seconds 270      (one engine slice; prints only actions that found something)
+2. read its last lines:
+   RUN PAUSED ...               -> run `CS run` again (HELP items may be handled now or later)
+   RUN HELP n action(s) ...     -> `CS help` until it prints NO_HELP (below), then `CS run`
+   RUN STOPPED NEED_LOGIN ...   -> log in through the UI with ACCOUNT, `PW state-save <OUT>/auth.json`,
+                                   `CS session --event restored`, then `CS run`
+   RUN DONE ...                 -> finish (section 9)
+3. repeat
+```
 
-For a single manual round, **use `CS step`**: it does steps 1-3 below in one
-call (next → relogin if flagged → restore, or open `direct` → fresh snapshot → locate)
-and prints `NEXT {json}`, then `RESTORE …` / `DIRECT …`, then `LOCATE REF eN` or
-`LOCATE NOTFOUND …`. Then execute the action (step 4) and `CS harvest --action <A>`
-(step 5). After `DIRECT …` skip execute: harvest right away. Answers of `RESTORE` and
-`LOCATE` mean the same as below. One `step` + one execute-and-harvest call per action
-keeps the crawl fast; do not write your own helper scripts for this.
+If your shell tool allows longer commands, raise `--seconds` (keep `timeout` about 60 s
+above it). One engine slice replaces dozens of manual rounds: do not drive the browser
+yourself while `CS run` can continue. `CS status` (one line) shows where the crawl is.
+
+The first `run` reads the client-side JavaScript (`RECON scripts=… api_targets=…
+routes_queued=…`): API-looking paths become targets that steer the choice of the next
+action, and SPA routes no link leads to are opened directly (their endpoints are marked
+`runtime-hidden-route` in the inventory). It reads again when new script bundles load.
+
+**HELP items** are actions the engine could not do: a form it could not get accepted, a
+control it could not find or that stays disabled, a password change (needs the real
+password), or an API target from the code that no action has sent (`GOAL`). The engine
+keeps crawling everything else; before the terminal phase (logout) it stops with
+`RUN HELP` until the list is empty. For each item:
+
+```text
+CS help                      -> HELP <A> (<n> more) why: <reason>, then the same lines as `CS step`
+                                (NEXT {json}, RESTORE/DIRECT, LOCATE REF eN | NOTFOUND ...)
+execute <A> (section 4, diagnose per section 5), then close it with ONE verdict:
+   CS harvest --action <A> | CS need <A> --needs <r> | CS fail <A> --reason <r> | CS retry ...
+CS help                      -> next item ... until NO_HELP
+```
+
+- `GOAL <A>: make the application send METHOD /path …`: find the UI feature that sends
+  it (menus, account pages, item details, forms), do it with `PW`, then
+  `CS harvest --action <A>`. No UI feature sends it: `CS fail <A> --reason goal_not_reached`.
+- You cannot solve an item: `CS fail <A> --reason <reason> --detail "<what you saw>"`.
+  `CS help --list` shows all items; `CS help --waive` gives up all of them (logged).
+- Password change: enter the CURRENT password and the same password as the new one,
+  so the account stays usable; if the app refuses, `CS fail <A> --reason terminal_not_allowed`.
+
+Manual tools (for HELP items and troubleshooting): `CS step` (next → relogin/restore →
+locate in one call), `CS auto` (plain clicks only), `CS next`, `CS restore`, `CS locate`.
+The steps they follow:
 
 ```text
 1. CS next                                   -> one JSON line
@@ -401,13 +433,14 @@ Also:
 
 ### 7.1 `DESTRUCTIVE=free` (disposable lab, maximum API coverage)
 
-Use only on a lab you can reset. Everything in §7 is switched off:
+Use only on a lab you can reset (managed crawl: `write_policy=lab_full`). Everything in §7
+is switched off and the engine does the edits and deletes itself:
 
 - `CS guard on` answers `GUARD DISABLED`; nothing is blocked, no owncheck is needed, no violation is raised.
 - **Edits** (`modify`, pre-filled forms, `Save changes`) run inline during the crawl like any form: fill valid data (keep the `SWTEST-<RUN_ID>` marker in text fields) and submit.
 - **Deletes and bulk actions** still wait for the late phase, so they cannot remove data other flows need: order = edits → deletes → bulk ("delete all", "empty cart") last. Click them on any row, accept their confirm dialog.
 - Toggle links (`/favorites/toggle/12`, add/remove in one URL) are clicked like any link.
-- Still deferred to the very end for session safety, not data safety: logout (last), password change (only with `--allow-password-change`), account deletion (never).
+- Still deferred to the very end so the crawl does not lock itself out (not for data safety): password change (HELP item: keep the same password), logout (last), account deletion (only with `init --allow-account-delete`: after the logout and a relogin, as the very last action).
 - `owned_resources.json` still lists what the run created, for information.
 
 ## 8. Session safety

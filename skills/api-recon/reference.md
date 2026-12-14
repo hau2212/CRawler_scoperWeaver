@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v2.10) — reference
+# api-recon (UI API crawler v3.0) — reference
 
 ## A. Valid form data
 
@@ -33,6 +33,10 @@ All commands: `python3 <OUT>/cs.py --out <OUT> <command> …`
 | Command | When | Output |
 |---|---|---|
 | `init …` | once per role run (§2 of SKILL.md) | `OK init …` |
+| `run [--seconds 270] [--max 400] [--verbose] [--no-recon]` | the loop (§3 of SKILL.md): the engine executes actions until its time/action budget, DONE, a lost session it cannot restore, or HELP before the terminal phase | `RECON …`, `RUN A… -> …` (actions with news), `RUN SUMMARY …`, then `RUN PAUSED` / `RUN HELP n …` / `RUN STOPPED NEED_LOGIN …` / `RUN DONE …` |
+| `help [--list] [--waive]` | `RUN HELP`, or any time HELP items wait | `HELP <A> (<n> more) why: …` + the output of `step`; `GOAL <A>: …` for an API target; `NO_HELP` when empty |
+| `recon` | manual: read API targets and SPA routes from the client-side JS again (`run` does it by itself) | `RECON scripts=… api_targets=… routes_queued=…` |
+| `release` | last ledger command of an intent that ends before the crawl is done | `OK released` (the next worker continues at once) |
 | `harvest [--action A]` | after every action; without `--action` once at setup | `RESULT`, `INFO`, `APIS`, call lines, `SESSION`, `SNAPSHOT` |
 | `next [--at S]` | start of every step | JSON (`cmd` = `ACT` or `DONE`) |
 | `restore --to S --action A` | when `at_ok` is false | `MATCH` / `MATCH_BY_ELEMENT` / `MISMATCH` / `SESSION_LOST` |
@@ -78,6 +82,9 @@ pass `--screenshot shots/<A>.png` to `fail`.
 | `no_verdict` | failed | (ledger) the action was handed out but never closed; closed automatically by the next `next` |
 | `no_request` | failed | the control was clicked but sent nothing, after retries |
 | `anon_login_skipped` | skipped | (ledger) a login submit during the logged-out sweep: the run never logs in again |
+| `login_form_skipped` | skipped | (engine) a login form met during the crawl: never submitted with other data, so the browser cannot switch to another account |
+| `needs_agent` | failed | (engine) a HELP item nobody handled (or the HELP list was full / waived) |
+| `goal_not_reached` | failed | an API target from the client-side code that no UI action sent |
 | `element_not_found` | failed | ordinary control vanished (after retries) |
 | `session_lost` | failed | relogin failed |
 | `server_error` | failed | 5xx made the flow impossible |
@@ -106,7 +113,7 @@ pass `--screenshot shots/<A>.png` to `fail`.
 |---|---|
 | `state.json` | the ledger (screens, actions, queues, resources, endpoints) |
 | `api_capture.jsonl` | every in-scope request seen, with the action and screen that caused it |
-| `api_list.txt` / `api_list.xlsx` | one line per endpoint: `METHOD /path/{id}?params  statuses  source  count  params=…` (the xlsx adds hidden form inputs, first screen and a sample URL). Source `runtime` = captured; `blocked-not-executed` = only seen as a write the guard stopped; `ui-link-not-captured` = an in-scope link seen on a screen whose GET was never captured, e.g. logout or a screen that could not be restored; `form-not-submitted` = a `<form>` seen on a screen, never submitted, listed with its parameter names) |
+| `api_list.txt` / `api_list.xlsx` | one line per endpoint: `METHOD /path/{id}?params  statuses  source  count  params=…` (the xlsx adds hidden form inputs, first screen and a sample URL). Source `runtime` = captured; `runtime-hidden-route` = captured on a page that no UI link leads to (an SPA route read from the client JS, opened directly); `blocked-not-executed` = only seen as a write the guard stopped; `ui-link-not-captured` = an in-scope link seen on a screen whose GET was never captured, e.g. logout or a screen that could not be restored; `form-not-submitted` = a `<form>` seen on a screen, never submitted, listed with its parameter names) |
 | `score.md` | only after `CS score --truth <file>`: captured / seen / missing per ground-truth endpoint |
 | `req/*.txt` | full request/response of each endpoint's first occurrence |
 | `owned_resources.json` | records created by this run: noun, id, creating endpoint, action, deleted flag |
@@ -115,7 +122,9 @@ pass `--screenshot shots/<A>.png` to `fail`.
 | `failed_flows.jsonl` | every failed / blocked / skipped / finding row (schema below) |
 | `failed_summary.md` | the same, grouped by category and reason |
 | `summary.md` | run overview: phases, endpoints by method, status counts, flows |
-| `events.jsonl` | flow start/end, subgoals, produce/consume, session events, phases |
+| `events.jsonl` | flow start/end, subgoals, produce/consume, session events, phases, recon, residual goals |
+| `recon.json` | what recon read from the client-side JavaScript: API-looking paths (with the HTTP method when the code shows it) and SPA routes |
+| `auth.json.session.json` | the tab's sessionStorage saved with `auth.json` (0600); `relogin` restores it |
 | `hidden_by_role.json` | lower roles only: views, controls and APIs the reference role had |
 | `snaps/` | snapshots (`current.yaml` = latest) |
 
@@ -131,6 +140,36 @@ pass `--screenshot shots/<A>.png` to `fail`.
 
 ## E. How the ledger crawls (for reasoning, not for manual work)
 
+- **Engine (v3, `run`)**: executes every handed-out action itself. Links and buttons: click
+  (a click that times out is retried after closing what is open and replaying the way to the
+  screen). Forms: every enabled field next to the control (same dialog or main area) gets a
+  valid value from its name (email, password, card, month/year, phone, zip, quantity, date,
+  url, username, free text with the run marker `SWTEST-<run>-n`); comboboxes take a
+  non-placeholder option (native `<select>` or the option list a click opens); checkboxes and
+  switches are checked, one radio is picked; file pickers get the test PNG/PDF; arithmetic
+  CAPTCHAs are answered when `--lab-captcha allow`. A form that sends no write call and shows
+  a validation message is filled again with other values once. Confirm dialogs are accepted
+  for edit/delete/terminal actions and dismissed otherwise. A 2xx POST/PUT/PATCH records the
+  created resource (`produce`) and wakes the actions waiting for it. A screen that shows the
+  run marker displays data a form created: its controls get a bonus.
+- **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
+  find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
+  most 12, created when the queue runs empty). Plain clicks the engine could not do are
+  retried once in the final pass instead. At most 40 HELP items wait at a time.
+- **Recon**: reads the scripts the browser loaded (same origin, from the cache) and lists
+  string literals that look like API paths (`/api/…`, `/rest/…`, `/graphql`, `/v1/…`, or any
+  path passed to `.get/.post/.put/.patch/.delete(` or given a `method:`), and router paths
+  (`path: '…'`). API paths become targets; routes without parameters that are not already a
+  known screen become direct-navigation actions on the root screen (login/sign-in routes are
+  skipped while logged in). Runs again when new script bundles have loaded.
+- **Choice of the next action (`--strategy coverage`)**: flows (stack) first; then, from the
+  queue, an epsilon share (`--epsilon 0.15`) of uniformly random picks, otherwise the highest
+  score = 2 x Thompson sample of the kind's success rate (new API or new screen) + 2.5 if the
+  action is on the screen the browser is on (no restore) or 0.8 if one `goto` reaches it + 0.5
+  same address template + 1.5 if its words match a target not yet sent + 1 if no control with
+  that role and name was executed anywhere + 0.5 on screens that show the run marker − 0.05 x
+  depth. `bfs_dfs` keeps the v2 order.
+
 - **Screen identity**: URL template (ids → `{id}`, query values dropped, hash routes kept) + the set of control tokens (role + normalised name; links by target template; digits normalised so `Your Basket 3` = `Your Basket 0`).
 - **Order**: controls sorted top→bottom then left→right (12 px row tolerance) when `snapshot --boxes` is available, else document order.
 - **BFS / DFS**: new screens' controls go to the BFS queue. A control named like a flow step (checkout, continue, next inside a form, place order, register…) starts a flow: the next screens' controls go on the DFS stack until the flow is exhausted. Retries and subgoals also use the stack so they run immediately.
@@ -139,7 +178,7 @@ pass `--screenshot shots/<A>.png` to `fail`.
 - **Ownership**: a create = 2xx POST (or PUT/PATCH whose body has the run marker) whose response contains `id`/`_id`/`uuid` (foreign keys such as `ProductId` are ignored; authentication endpoints are ignored). Owned pair = (last non-id path segment of the create URL, id), e.g. `basketitems`/`12`. A watched write is allowed only when the URL contains that noun and every id after it, plus every `id` in the JSON body, is owned: `DELETE /api/Users/3` is blocked even if `items#3` is owned; a bulk body with one foreign id is blocked.
 - **Edit forms**: a submit-like button on a screen whose text fields are mostly pre-filled, or whose URL carries an id with pre-filled fields, is classified `modify`.
 - **Phases**: crawl → final pass (re-try parked actions, up to 2 passes while progress is made) → late (destructive) → one extra crawl round if the late phase revealed screens → terminal (password change only if allowed, account deletion never, exactly one logout, last) → anon (controls that appear only when logged out: sign-up, login page; login submits skipped; budget `--anon-actions`) → done.
-- **Page chrome learned from repetition**: a control (role + name) seen at the same place on screens of 3+ different URL templates is treated as toolbar/menu: it is executed once, its other copies are `dup`, and screens it opens count as top-level (depth 1). Wizard buttons (Continue/Next/Checkout) and controls inside forms or flows are never merged this way.
+- **Page chrome learned from repetition**: a control (role + name) seen at the same place on screens of 3+ different URL templates is treated as toolbar/menu: it is executed once, its other copies are `dup`, and screens it opens count as top-level (depth 1). Since v3 this also applies inside flows (the toolbar of every checkout step is crawled once); wizard buttons (Continue/Next/Checkout) and controls inside forms are never merged this way.
 - **Restore on single-page apps**: before going to the anchor the ledger presses Escape (closes drawers/menus/dialogs) and reloads when the anchor is the same document (`#/route` change only), then waits one more settle period if the page or the next replay control is not there yet.
 - **Menus never start flows**: names like "Show … Menu" / "Go to … page" open things; only real flow controls (Checkout, Place order, Continue, Register…) start a DFS flow.
 - **Session checks**: login-page URL → lost; auth marker visible → ok; marker hidden → the login keys found in browser storage at `init` decide; no keys → the marker decides.
@@ -150,8 +189,9 @@ pass `--screenshot shots/<A>.png` to `fail`.
 
 `--max-actions 600 --max-states 250 --max-depth 8 --stale-k 6 --max-retries 2
 --max-subgoal-depth 3 --max-final-passes 2 --sibling-keep 1 --settle 1.0`
-`--strategy bfs_dfs` (default) | `bfs` | `dfs` (`best_first` reserved for a later experiment)
-`--destructive late|skip|inline|free` (`free`: no guard, edits inline, deletes/bulk at the end on any record; disposable labs only) · `--allow-password-change` (lab only; change it back immediately)
+`--strategy coverage` (default, v3) | `bfs_dfs` (v2 order) | `bfs` | `dfs` · `--epsilon 0.15` (random share of picks)
+`--lab-captcha deny|allow` (allow: answer arithmetic CAPTCHAs) · `--allow-account-delete` (free mode: delete the account as the very last action)
+`--destructive late|skip|inline|free` (`free`: no guard, edits inline, deletes/bulk at the end on any record, password change allowed (HELP item, same password); disposable labs only) · `--allow-password-change` (other modes, lab only; change it back immediately)
 `--login-url-re` (regex of the login page URL) · `--auth-marker` (regex of a logged-in-only control)
 `--no-anon-sweep` (skip the logged-out sweep) · `--anon-actions 25` (its budget)
 

@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v2.10): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.0): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v2.10, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.0, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,46 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v3.0: engine crawl dẫn hướng theo độ phủ API
+
+Thay DFS+BFS do AI điều khiển từng bước bằng một **engine tự chạy** (`CS run`). AI chỉ xử lý
+những việc engine không làm được (`CS help`).
+
+- **Đảo quyền điều khiển.** `CS run` tự chọn action, khôi phục màn hình, bấm, điền và gửi form,
+  chọn option, trả lời hộp chọn file và hộp thoại xác nhận, ghi API, tự đăng nhập lại từ
+  `auth.json`. Mỗi lượt gọi chạy tối đa `--seconds` (mặc định 270 giây), không tốn lượt suy
+  nghĩ nào của model cho từng action. Mỗi action chỉ in một dòng nếu nó tìm được gì mới.
+- **Recon từ JavaScript phía client.** Lần chạy đầu đọc các file JS trình duyệt đã tải:
+  - chuỗi trông như API (`/api/…`, `/rest/…`, đường dẫn truyền vào `.get/.post/…`) trở thành
+    **mục tiêu**, dùng để chấm điểm action;
+  - route của SPA (`path: '…'`) mà chưa màn hình nào tới được thì được mở thẳng.
+  API chỉ được tính khi một thao tác UI thật sự gửi nó. API bắt được trên trang không có link
+  dẫn tới mang nhãn `runtime-hidden-route`, để khi đánh giá có thể tính riêng.
+- **Chọn action bằng điểm số thay cho thứ tự cố định.** Điểm gồm: loại action từng sinh API
+  (Thompson sampling), action nằm ngay trên màn hình hiện tại (khỏi restore), khớp với mục tiêu
+  chưa bắt được, control chưa chạy lần nào, cộng thêm 15% lựa chọn ngẫu nhiên. Luồng nhiều bước
+  vẫn chạy theo chiều sâu.
+- **Bộ điền form.** Engine tự sinh giá trị hợp lệ theo tên trường: email, mật khẩu, thẻ,
+  tháng/năm, số điện thoại, mã bưu chính, số lượng, ngày, URL, username, nội dung có marker
+  `SWTEST-<run>-n`. Tự chọn option, tick checkbox, chọn radio, upload file mẫu, giải CAPTCHA
+  phép tính khi `--lab-captcha allow`. Form bị báo lỗi validation thì thử lại một lần với giá trị khác.
+- **Tự ghi dữ liệu đã tạo.** POST/PUT 2xx được ghi thành tài nguyên đã có (`produce`) và đánh
+  thức các action đang chờ dữ liệu đó. Màn hình hiện marker của lần chạy được ưu tiên vì nó
+  hiển thị dữ liệu vừa tạo.
+- **HELP.** Việc engine không làm được (form không gửi được, nút không bật, đổi mật khẩu, mục
+  tiêu API chưa ai chạm tới) được đưa vào danh sách HELP. Engine vẫn chạy tiếp các việc khác, và
+  chỉ dừng hẳn trước pha logout nếu còn HELP. Action đơn giản bị lỗi thì được thử lại ở lượt
+  quét cuối, không làm phiền AI.
+- **Chế độ `free` (lab, `write_policy=lab_full`) không còn ràng buộc dữ liệu.** Sửa/xoá bản ghi
+  bất kỳ, kể cả submit form đăng ký. Thứ tự vẫn được giữ để không tự khoá mình: xoá ở cuối,
+  sau đó đổi mật khẩu (giữ nguyên mật khẩu cũ), logout, và xoá tài khoản chỉ khi bật
+  `--allow-account-delete`. Form đăng nhập gặp giữa chừng bị bỏ qua để trình duyệt không bị
+  chuyển sang tài khoản khác.
+- **Sửa các lỗi từ lượt chạy ARTEX:**
+  - `relogin` khôi phục cả sessionStorage (lỗi giỏ hàng NaN);
+  - nút thanh công cụ không bị đưa vào hàng đợi lại trong flow;
+  - `CS release` trả ledger ngay khi worker kết thúc, worker sau không phải chờ 4 phút.
 
 ## Mới trong v2.10
 
