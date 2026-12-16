@@ -35,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "3.1.2"
+VERSION = "3.1.3"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -1514,14 +1514,14 @@ def restore_plan(S, sid):
 
 
 def late_key(d, x):
-    """Late-phase order: edits, then the deletes of rows inside a page (icon controls: a comment,
-    an attachment), then the deletes of whole records (the page's own "Delete" takes the page and
-    its rows with it), bulk last (v3.1.2)."""
+    """Late-phase order: edits first; then deletes from the DEEPEST screens up (a vuln page before
+    the project page that holds it: deleting a parent takes its children's pages with it); on one
+    screen the row deletes (icon controls: a comment, an attachment) before the screen's own
+    Delete; bulk last (v3.1.2 / v3.1.3)."""
     a = d["actions"][x]
-    k = {"modify": 0, "destructive": 1, "bulk": 3}.get(a["kind"], 1)
-    if k == 1 and not a.get("synthetic"):
-        k = 2
-    return (k, a.get("created") or "")
+    st = d["states"].get(a["state"]) or {}
+    bucket = {"modify": 0, "destructive": 1, "bulk": 2}.get(a["kind"], 1)
+    return (bucket, -int(st.get("depth") or 0), a["state"], 0 if a.get("synthetic") else 1, a.get("created") or "")
 
 
 def pick_next(S):
@@ -4219,6 +4219,8 @@ def pick_scored(S):
     cands = d["queue"]
     if not cands:
         return None
+    at = d.get("at")
+    at_sid = (d["states"].get(at) or {}).get("alias_of") or at
     rng = random.Random(f"{m['run_id']}|{d['counters']['executed']}|{len(cands)}")
     eps = float(m.get("epsilon", 0.15))
     window = cands[:400]
@@ -4226,8 +4228,6 @@ def pick_scored(S):
         aid = rng.choice(window)
         d["queue"].remove(aid)
         return aid
-    at = d.get("at")
-    at_sid = (d["states"].get(at) or {}).get("alias_of") or at
     at_tpl = (d["states"].get(at_sid) or {}).get("url_tpl")
     missing = set()
     for k in missing_goals(d)[:200]:
@@ -4841,6 +4841,119 @@ def reopen_and_locate(out, session, nx, act, cur):
     return None if disabled else ref
 
 
+CONFIRM_BTN_RE = re.compile(r"^\s*(ok|okay|yes|confirm|delete|remove|discard|xo[áa]|x[oó]a|đồng ý|có|ch[aắ]c ch[aắ]n|"
+                            r"continue|proceed|submit|save|apply|accept|i understand|đã hiểu|tiếp tục|"
+                            r"yes,? (delete|remove)|delete (it|permanently)|remove (it|permanently))\b", re.I)
+
+
+def dialog_value(S0, msg):
+    """The text typed into a prompt() dialog (an empty accept gives the app "")."""
+    val = None
+    try:
+        val = field_value(S0.m, {"name": msg, "role": "textbox"}, S0.d["counters"].get("executed", 0) * 10, msg, 0)
+    except Exception:
+        val = None
+    return str(val or f"SWTEST-{S0.m.get('run_id', 'run')} edited")[:200]
+
+
+def settle_dialogs(out, session, act, a, kind, phase, S0, h, res, label, rounds=5):
+    """Handle browser dialogs one after the other until none is open (a confirm followed by an
+    alert "Deleted!", a prompt then a confirm...). Returns (harvest text, early result or None)."""
+    for _ in range(rounds):
+        if not (h.startswith("DIALOG_OPEN") or "\nDIALOG_OPEN" in h):
+            break
+        accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
+        dm = re.search(r'DIALOG_OPEN \[(\w+|\?)\] "(.*?)" a browser dialog', h, re.S)
+        typ, msg = (dm.group(1), dm.group(2)) if dm else ("?", "")
+        if msg and SYSTEM_KILL_RE.search(msg) and not S0.m.get("allow_system_reset"):
+            pw(session, "dialog-dismiss")
+            with Store(out).locked() as S:
+                b = S.d["actions"][act]
+                S.remove_everywhere(act)
+                b["status"], b["reason"], b["dialog"] = "skipped", "blocked_system", msg[:120]
+                S.log_issue(act, "blocked_system", f"its dialog resets/wipes the application: {msg[:80]}")
+            res["line"] = f"RUN {label} -> its dialog wipes the application (\"{msg[:60]}\"): dismissed, never run"
+            return h, res
+        if a.get("synthetic") and not accept and typ in ("confirm", "prompt"):
+            # an icon whose function the DOM did not tell: the confirm text does ("Delete this file?")
+            later = "terminal" if (ACCOUNT_KILL_RE.search(msg) or TERMINAL_RE.search(msg)) else \
+                ("destructive" if DESTRUCTIVE_RE.search(msg) or BULK_RE.search(msg) else "")
+            if later:
+                pw(session, "dialog-dismiss")
+                with Store(out).locked() as S:
+                    b = S.d["actions"][act]
+                    b["kind"], b["dialog"] = later, msg[:120]
+                    b["hint"] = b.get("hint") or ("delete" if later == "destructive" else "terminal")
+                    S.remove_everywhere(act)
+                    if later == "terminal":
+                        b["status"] = "deferred_terminal"; S.d["terminal"].append(act)
+                    elif S.m["destructive"] in ("late", "free"):
+                        b["status"] = "deferred_late"; S.d["late"].append(act)
+                    else:
+                        b["status"] = "skipped"; b["reason"] = "skipped_destructive"
+                        S.log_issue(act, "skipped_destructive", f"confirm says: {msg[:80]}")
+                    b["result"] = None
+                res["line"] = f"RUN {label} -> its confirm says \"{msg[:60]}\": {later}, run later (dismissed now)"
+                return h, res
+            accept = True                     # a neutral confirmation ("Save?", "Continue?")
+        if typ in ("alert", "beforeunload"):
+            pw(session, "dialog-accept")      # an information box: just close it and go on
+        elif typ == "prompt" and not DESTRUCTIVE_RE.search(msg):
+            pw(session, "dialog-accept", dialog_value(S0, msg))
+        else:
+            pw(session, "dialog-accept" if accept else "dialog-dismiss")
+        h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+    return h, None
+
+
+def confirm_in_page(out, session, act, kind, phase, S0, h, res, label, rounds=2):
+    """An in-page confirmation (a modal with "Delete" / "Yes" / "Confirm") opened by an edit/delete
+    action is part of the same flow: confirm it right away instead of leaving it for later."""
+    for _ in range(rounds):
+        if re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M):
+            break                              # the write already happened
+        mres = re.search(r"^RESULT (NEW|SAME|KNOWN|TEMPLATE) (S\d+)", h, re.M)
+        if not mres:
+            break
+        with Store(out).locked(write=False) as Sx:
+            d = Sx.d
+            sid = d["states"][mres.group(2)].get("alias_of") or mres.group(2)
+            cand = [d["actions"][x] for x in d["states"][sid]["actions"]]
+        confirm = [c for c in cand if c["status"] in ("pending", "deferred_late")
+                   and not CLOSE_RE.match(c.get("name") or "") and not SYSTEM_KILL_RE.search(c.get("name") or "")
+                   and ((c["region"] == "dialog" and c["role"] in ("button", "clickable", "menuitem")
+                         and CONFIRM_BTN_RE.search(c.get("name") or ""))
+                        # a row menu ("...") opened by the delete control: its own Delete item
+                        or (c["role"] == "menuitem" and kind in ("destructive", "bulk")
+                            and DESTRUCTIVE_RE.search(c.get("name") or "")))]
+        if not confirm:
+            break
+        c = sorted(confirm, key=lambda x: (0 if DESTRUCTIVE_RE.search(x["name"]) else 1, -x.get("pos", 0)))[0]
+        cur = os.path.join(out, "snaps", "current.yaml")
+        take_snapshot(session, cur)
+        loc = _captured(cmd_locate, argparse.Namespace(out=out, action=c["id"], snapshot=cur))
+        ref, disabled = _ref_of(loc)
+        if not ref or disabled:
+            break
+        with Store(out).locked() as S:
+            b = S.d["actions"][c["id"]]
+            S.remove_everywhere(c["id"])
+            b["status"] = "running"
+            # the rest of that modal (Cancel, x) is handled: it closes with the confirmation
+            for x in S.d["states"][sid]["actions"]:
+                y = S.d["actions"][x]
+                if y["id"] != c["id"] and y["region"] == "dialog" and y["status"] in ("pending", "deferred_late"):
+                    S.remove_everywhere(x)
+                    y["status"], y["reason"] = "dup", c["id"]
+        pw(session, "click", ref)
+        h2 = _captured(cmd_harvest, argparse.Namespace(out=out, action=c["id"], settle=None, no_dom_scan=False))
+        h2, _ = settle_dialogs(out, session, c["id"], dict(c), "destructive" if kind in ("destructive", "bulk")
+                               else kind, phase, S0, h2, {"line": ""}, label)
+        h = h + "\n" + h2
+        res["note"] = (res.get("note", "") + f" confirmed in page with {c['id']} \"{c['name'][:30]}\"").strip()
+    return h
+
+
 def engine_step(out, nx):
     """Execute one action handed out by `next`. Returns dict(line, new, stop, help)."""
     act, kind = nx["action"], nx.get("kind")
@@ -4991,57 +5104,28 @@ def engine_step(out, nx):
                 return defer_action(out, act, "click failed: " + " ".join((out_ or "").split())[:160], res, label,
                                     help_kind=kind in HELP_KINDS and kind not in ("modify", "destructive"))
             how = "click"
-    # 2) harvest (+ dialogs, session)
+    # 2) harvest (+ dialogs, in-page confirmations, session)
     h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
-    if h.startswith("DIALOG_OPEN") or "\nDIALOG_OPEN" in h:
-        accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
-        dm = re.search(r'DIALOG_OPEN \[(\w+|\?)\] "(.*?)" a browser dialog', h, re.S)
-        if dm and SYSTEM_KILL_RE.search(dm.group(2)) and not S0.m.get("allow_system_reset"):
-            pw(session, "dialog-dismiss")
-            with Store(out).locked() as S:
-                b = S.d["actions"][act]
-                S.remove_everywhere(act)
-                b["status"], b["reason"], b["dialog"] = "skipped", "blocked_system", dm.group(2)[:120]
-                S.log_issue(act, "blocked_system", f"its dialog resets/wipes the application: {dm.group(2)[:80]}")
-            res["line"] = f"RUN {label} -> its dialog wipes the application (\"{dm.group(2)[:60]}\"): dismissed, never run"
-            return res
-        if a.get("synthetic") and not accept and dm and dm.group(1) in ("confirm", "prompt"):
-            # an icon whose function the DOM did not tell: the confirm text does ("Delete this file?")
-            msg = dm.group(2)
-            later = "terminal" if (ACCOUNT_KILL_RE.search(msg) or TERMINAL_RE.search(msg)) else \
-                ("destructive" if DESTRUCTIVE_RE.search(msg) or BULK_RE.search(msg) else "")
-            if later:
-                pw(session, "dialog-dismiss")
-                with Store(out).locked() as S:
-                    b = S.d["actions"][act]
-                    b["kind"], b["dialog"] = later, msg[:120]
-                    b["hint"] = b.get("hint") or ("delete" if later == "destructive" else "terminal")
-                    S.remove_everywhere(act)
-                    if later == "terminal":
-                        b["status"] = "deferred_terminal"; S.d["terminal"].append(act)
-                    elif S.m["destructive"] in ("late", "free"):
-                        b["status"] = "deferred_late"; S.d["late"].append(act)
-                    else:
-                        b["status"] = "skipped"; b["reason"] = "skipped_destructive"
-                        S.log_issue(act, "skipped_destructive", f"confirm says: {msg[:80]}")
-                    b["result"] = None
-                res["line"] = f"RUN {label} -> its confirm says \"{msg[:60]}\": {later}, run later (dismissed now)"
-                return res
-            accept = True                     # a neutral confirmation ("Save?", "Continue?")
-        if dm and dm.group(1) == "prompt" and not DESTRUCTIVE_RE.search(dm.group(2)):
-            # a prompt() is an input field: accepting it empty gives the app "" and it usually sends
-            # nothing (an edit by prompt never reached the server before v3.1.2)
-            val = None
-            try:
-                val = field_value(S0.m, {"name": dm.group(2), "role": "textbox"},
-                                  S0.d["counters"].get("executed", 0) * 10, dm.group(2), 0)
-            except Exception:
-                val = None
-            val = val or f"SWTEST-{S0.m.get('run_id', 'run')} edited"
-            pw(session, "dialog-accept", str(val)[:200])
-        else:
-            pw(session, "dialog-accept" if accept else "dialog-dismiss")
-        h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+    h, early = settle_dialogs(out, session, act, a, kind, phase, S0, h, res, label)
+    if early:
+        return early
+    if kind in ("destructive", "bulk", "modify", "terminal") or phase in ("late", "terminal"):
+        h = confirm_in_page(out, session, act, kind, phase, S0, h, res, label)
+    if kind in ("destructive", "bulk") and not re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M):
+        # clicked (and confirmed) but nothing was deleted: the control may need a real DOM click
+        # (an overlay, a handler on the element itself), or a second confirmation
+        take_snapshot(session, cur)
+        loc2 = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+        ref2, _ = _ref_of(loc2)
+        if ref2:
+            pw(session, "eval", "el => { el.scrollIntoView({block: 'center'}); el.click(); return 'clicked'; }", ref2)
+            h2 = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
+            h2, early = settle_dialogs(out, session, act, a, kind, phase, S0, h2, res, label)
+            if early:
+                return early
+            h2 = confirm_in_page(out, session, act, kind, phase, S0, h2, res, label)
+            h = h + "\n" + h2
+            how += " +dom-click"
     wrote = re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M)
     stayed = bool(re.search(r"^RESULT SAME", h, re.M))
     if how.startswith("form") and not wrote and stayed:

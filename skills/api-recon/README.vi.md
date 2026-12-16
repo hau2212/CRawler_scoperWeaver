@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v3.1.2): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.1.3): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v3.1.2, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.1.3, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,16 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v3.1.3: làm trọn từng luồng, xoá từ trong ra ngoài
+
+- Hộp thoại nối tiếp nhau (confirm → alert "Đã xoá" → ...) được xử lý lần lượt tới khi hết, không
+  bỏ dở luồng. Alert thì đóng, prompt thì điền giá trị.
+- Hộp xác nhận trong trang (modal có nút Delete / Yes / Confirm, hoặc mục Delete của menu dòng) do
+  thao tác sửa/xoá mở ra được bấm ngay trong cùng bước.
+- Xoá đã bấm + đã xác nhận mà không có request và nút vẫn còn: bấm lại bằng DOM click một lần.
+- Phase late: sửa → xoá từ màn hình sâu nhất ra ngoài (vuln trước project chứa nó) → trên cùng một
+  màn hình xoá các dòng trước, xoá cả bản ghi sau → bulk.
 
 ## Mới trong v3.1.2: prompt, thứ tự xoá, chặn reset DB
 

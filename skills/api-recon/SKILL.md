@@ -171,7 +171,7 @@ with `CS run`. `relogin` also restores the tab's sessionStorage saved next to `a
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.1.2"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.1.3"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```
@@ -317,7 +317,7 @@ SESSION OK
   - `WARN_NO_REQUEST` → the click did not send anything (validation message, element not really clicked, dialog closed). Look at the screen, fix, `CS retry <A>`; if it is truly a client-only control, leave it. Never report such an action as done "on paper".
   - `SESSION LOST` → §8.
   - `401x…` in `APIS` without `SESSION LOST` → check the auth marker once (`CS authcheck --snapshot <OUT>/snaps/current.yaml --url <url>`); if `NOT_AUTHED` go to §8.
-  - `DIALOG_OPEN` → `PW dialog-dismiss` (or `dialog-accept` only for the intended late-phase destructive action), then `CS harvest --action <A>` again. A `[prompt]` dialog is an input: `PW dialog-accept "<value>"` (an empty accept sends nothing). A dialog that resets or wipes the whole application data: always dismiss.
+  - `DIALOG_OPEN` → `PW dialog-dismiss` (or `dialog-accept` only for the intended late-phase destructive action), then `CS harvest --action <A>` again. A `[prompt]` dialog is an input: `PW dialog-accept "<value>"` (an empty accept sends nothing). A dialog that resets or wipes the whole application data: always dismiss. Dialogs can come one after the other (confirm, then an alert "Deleted"): handle each until none is open, then harvest. An in-page confirmation (a modal with Delete / Yes / Confirm) opened by your edit/delete is part of the same flow: confirm it right away.
 - An action you never closed is handed out **once more** by the next `next`; if it is abandoned again it is closed as `no_verdict`. Always finish each action with one verdict.
 - `mark <A> --status done` is refused for submit/edit/delete/flow controls that were never harvested: click them and `harvest`, or `fail` with a reason.
 - Every ~25 actions run `CS status` (one line) to keep your bearings. Nothing else is needed between actions.

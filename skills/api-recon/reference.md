@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v3.1.2) — reference
+# api-recon (UI API crawler v3.1.3) — reference
 
 ## A. Valid form data
 
@@ -181,6 +181,13 @@ pass `--screenshot shots/<A>.png` to `fail`.
   dialogs, routes and API targets that reset/wipe/reseed the whole application
   (`RESET DB`, `/system/reset`, `/seed`) are never run (`blocked_system`); `init
   --allow-system-reset` lifts this for a lab that wants it.
+- **v3.1.3 (finishing flows)**: dialogs are handled one after the other until none is open
+  (confirm -> alert -> ...: alerts are closed, prompts get a value). An in-page confirmation opened by
+  an edit/delete (a modal "Delete" / "Yes" / "Confirm", or the Delete item of a row menu) is clicked
+  right away as part of the same flow. A delete that was clicked and confirmed but sent no write
+  call and whose control is still there is clicked once more as a DOM click (overlay, handler on
+  the element). Late order: edits, then deletes from the deepest screen up (a report before the
+  project that holds it), row deletes before the screen's own delete, bulk last.
 - **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
   find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
   most 12, created when the queue runs empty). Plain clicks the engine could not do are
