@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v3.1.1): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.1.2): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v3.1.1, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.1.2, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,15 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v3.1.2: prompt, thứ tự xoá, chặn reset DB
+
+- Hộp `prompt()` (ví dụ sửa bình luận) được điền giá trị khi chấp nhận. Trước đây chấp nhận rỗng
+  → app nhận "" → không gửi PUT.
+- Phase late: sửa → xoá các hàng trong trang (icon xoá bình luận, file) → xoá cả bản ghi của trang
+  ("Delete / Retract") → bulk. Trước đây xoá cả vuln trước nên các nút xoá con không còn.
+- Nút/hộp thoại/route/goal reset hoặc wipe toàn bộ dữ liệu (`RESET DB`, `/system/reset`, `/seed`)
+  không bao giờ chạy (`blocked_system`). Lab muốn cho phép: `init --allow-system-reset`.
 
 ## Mới trong v3.1.1: không bỏ sót việc còn lại trước phase terminal
 

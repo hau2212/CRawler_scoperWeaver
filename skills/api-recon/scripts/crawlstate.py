@@ -35,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "3.1.1"
+VERSION = "3.1.2"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -79,6 +79,15 @@ SUBMIT_RE = re.compile(
 SEARCH_RE = re.compile(r"\b(search|tìm|find|query)\b", re.I)
 # closing/leaving controls are never form submits ("Close search", "Cancel", "Back")
 CLOSE_RE = re.compile(r"^\s*(close|cancel|back|dismiss|hide|đóng|hủy|huỷ|quay lại)\b", re.I)
+# whole-application wipes (a lab's "RESET DB" button, reseed demo data): never run, they destroy the data
+# of every role and of the run itself (v3.1.2)
+SYSTEM_KILL_RE = re.compile(
+    r"\b(reset|wipe|reseed|re-seed|seed|purge|truncate|drop|factory[- ]?reset|reinitiali[sz]e)\b[\w\s/&-]{0,24}?"
+    r"\b(db|dbs|database|databases|all data|everything|system|application|app data|demo data|sample data|lab)\b"
+    r"|\b(reset|wipe|reseed|seed)[\s_-]?(db|database)\b|\b(db|database)[\s_-]?(reset|wipe|reseed|seed)\b"
+    r"|x(?:óa|oá|oa) (toàn bộ|tất cả) dữ liệu|khôi phục dữ liệu (gốc|mặc định)|đặt lại (cơ sở )?dữ liệu", re.I)
+SYSTEM_PATH_RE = re.compile(r"(^|/)(system[/_-])?(reset|wipe|reseed|seed|purge|truncate|factory[-_]?reset|"
+                            r"reset[-_]?(db|database|data)|(db|database)[-_]?(reset|wipe|seed)|reinit)(/|$)", re.I)
 
 # Default producers: data a flow may need -> pattern of actions that create it.
 SEED_PRODUCERS = {
@@ -128,7 +137,7 @@ REASONS = {
     "no_verdict": "failed", "no_request": "failed", "anon_login_skipped": "skipped",
     "needs_agent": "failed", "goal_not_reached": "failed", "login_form_skipped": "skipped",
     # category: blocked
-    "blocked_captcha": "blocked", "blocked_mfa": "blocked",
+    "blocked_captcha": "blocked", "blocked_mfa": "blocked", "blocked_system": "skipped",
     # category: skipped (policy, not an error)
     "skipped_session_terminating": "skipped", "terminal_not_allowed": "skipped",
     "skipped_destructive": "skipped", "out_of_scope": "skipped",
@@ -862,6 +871,8 @@ def save_new(path, d):
 # --------------------------------------------------------------------------
 def classify(el, has_fields, scope, base_url):
     name = el["name"] or ""
+    if SYSTEM_KILL_RE.search(name):
+        return "system_kill"
     if el.get("synthetic") and el.get("hint") in ("next", "previous"):
         return "paginate"                 # an arrow icon: next/previous page
     if el["role"] == "link" and el.get("url"):
@@ -1008,6 +1019,10 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
         if kind == "out_of_scope":
             a["status"] = "skipped"; a["reason"] = "out_of_scope"; stats["out_of_scope"] += 1
             continue
+        if kind == "system_kill" and not m.get("allow_system_reset"):
+            a["status"] = "skipped"; a["reason"] = "blocked_system"
+            S.log_issue(aid, "blocked_system", "resets/wipes the whole application data: never executed")
+            continue
         # page chrome learned from repetition: the same control (role + name) seen on screens of
         # 3+ different URL templates is a toolbar/menu item (SPAs often have no banner landmark)
         nm_ = el["name"] or ""
@@ -1134,6 +1149,7 @@ def cmd_init(args):
             "strategy": args.strategy, "destructive": args.destructive,
             "allow_password_change": args.allow_password_change or args.destructive == "free",
             "allow_account_delete": bool(args.allow_account_delete),
+            "allow_system_reset": bool(getattr(args, "allow_system_reset", False)),
             "lab_captcha": args.lab_captcha, "epsilon": args.epsilon,
             "anon_sweep": not args.no_anon_sweep,
             "session": args.session or os.environ.get("ARTEX_CRAWL_SESSION") or f"crawl-{args.role}",
@@ -1440,6 +1456,9 @@ def cmd_hidden(args):
                     S.log_issue(aid, "skipped_destructive", "destructive mode = skip")
             elif kind == "out_of_scope":
                 a["status"] = "skipped"; a["reason"] = "out_of_scope"
+            elif kind == "system_kill" and not S.m.get("allow_system_reset"):
+                a["status"] = "skipped"; a["reason"] = "blocked_system"
+                S.log_issue(aid, "blocked_system", "resets/wipes the whole application data: never executed")
             else:
                 # hidden controls are tried after the visible ones of the same screen
                 S.d["low"].append(aid)
@@ -1492,6 +1511,17 @@ def restore_plan(S, sid):
     anchor = d["states"][cur]
     return {"target": sid, "anchor_state": cur, "anchor_url": anchor["url"],
             "replay": list(reversed(chain))}
+
+
+def late_key(d, x):
+    """Late-phase order: edits, then the deletes of rows inside a page (icon controls: a comment,
+    an attachment), then the deletes of whole records (the page's own "Delete" takes the page and
+    its rows with it), bulk last (v3.1.2)."""
+    a = d["actions"][x]
+    k = {"modify": 0, "destructive": 1, "bulk": 3}.get(a["kind"], 1)
+    if k == 1 and not a.get("synthetic"):
+        k = 2
+    return (k, a.get("created") or "")
 
 
 def pick_next(S):
@@ -1578,7 +1608,7 @@ def pick_next(S):
         d["waiting"] = []
         m["phase"] = "late"
         # edits before deletions, so an item we created can be edited before it is removed
-        d["late"].sort(key=lambda x: {"modify": 0, "destructive": 1, "bulk": 2}.get(d["actions"][x]["kind"], 1))
+        d["late"].sort(key=lambda x: late_key(d, x))
         S.event("phase", phase="late")
 
     if m["phase"] in ("late", "terminal"):
@@ -1635,7 +1665,7 @@ def pick_next(S):
             m["late_reloop"] = True
             m["phase"] = "crawl" if (crawl_left or wait_left) else "late"
             if m["phase"] == "late":
-                d["late"].sort(key=lambda x: {"modify": 0, "destructive": 1, "bulk": 2}.get(d["actions"][x]["kind"], 1))
+                d["late"].sort(key=lambda x: late_key(d, x))
             S.event("phase", phase=m["phase"], reason="items left before the terminal phase",
                     late=len(late_left), pending=len(crawl_left), waiting=len(wait_left))
             return pick_next(S)
@@ -4249,6 +4279,11 @@ def queue_residual_goals(S):
         if made >= RESIDUAL_CAP:
             break
         g = d["goals"][k]
+        if SYSTEM_PATH_RE.search(g["path"]) and not S.m.get("allow_system_reset"):
+            if not g.get("blocked"):
+                g["blocked"] = "blocked_system"
+                S.event("goal_blocked", goal=k, reason="blocked_system")
+            continue                    # never handed to the agent: it would wipe the application
         nouns = goal_nouns(g["path"])
         if not nouns:
             continue
@@ -4330,6 +4365,8 @@ def apply_recon(S, data):
             if not r or not ROUTE_OK_RE.match(r) or r in ("**",) or ".." in r or r.startswith("engine.io"):
                 continue
             if m.get("login_url_re") and re.search(m["login_url_re"], "/" + r, re.I):
+                continue
+            if SYSTEM_PATH_RE.search("/" + r) and not m.get("allow_system_reset"):
                 continue
             url = (target.split("#")[0] + "#/" + r) if hash_routing else urljoin(origin + "/", r)
             ut = url_tpl(url)
@@ -4959,6 +4996,15 @@ def engine_step(out, nx):
     if h.startswith("DIALOG_OPEN") or "\nDIALOG_OPEN" in h:
         accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
         dm = re.search(r'DIALOG_OPEN \[(\w+|\?)\] "(.*?)" a browser dialog', h, re.S)
+        if dm and SYSTEM_KILL_RE.search(dm.group(2)) and not S0.m.get("allow_system_reset"):
+            pw(session, "dialog-dismiss")
+            with Store(out).locked() as S:
+                b = S.d["actions"][act]
+                S.remove_everywhere(act)
+                b["status"], b["reason"], b["dialog"] = "skipped", "blocked_system", dm.group(2)[:120]
+                S.log_issue(act, "blocked_system", f"its dialog resets/wipes the application: {dm.group(2)[:80]}")
+            res["line"] = f"RUN {label} -> its dialog wipes the application (\"{dm.group(2)[:60]}\"): dismissed, never run"
+            return res
         if a.get("synthetic") and not accept and dm and dm.group(1) in ("confirm", "prompt"):
             # an icon whose function the DOM did not tell: the confirm text does ("Delete this file?")
             msg = dm.group(2)
@@ -4982,7 +5028,19 @@ def engine_step(out, nx):
                 res["line"] = f"RUN {label} -> its confirm says \"{msg[:60]}\": {later}, run later (dismissed now)"
                 return res
             accept = True                     # a neutral confirmation ("Save?", "Continue?")
-        pw(session, "dialog-accept" if accept else "dialog-dismiss")
+        if dm and dm.group(1) == "prompt" and not DESTRUCTIVE_RE.search(dm.group(2)):
+            # a prompt() is an input field: accepting it empty gives the app "" and it usually sends
+            # nothing (an edit by prompt never reached the server before v3.1.2)
+            val = None
+            try:
+                val = field_value(S0.m, {"name": dm.group(2), "role": "textbox"},
+                                  S0.d["counters"].get("executed", 0) * 10, dm.group(2), 0)
+            except Exception:
+                val = None
+            val = val or f"SWTEST-{S0.m.get('run_id', 'run')} edited"
+            pw(session, "dialog-accept", str(val)[:200])
+        else:
+            pw(session, "dialog-accept" if accept else "dialog-dismiss")
         h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
     wrote = re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M)
     stayed = bool(re.search(r"^RESULT SAME", h, re.M))
@@ -5185,6 +5243,8 @@ def main():
                         "flows still run depth-first")
     s.add_argument("--destructive", default="late", choices=["late", "skip", "inline", "free"])
     s.add_argument("--allow-password-change", action="store_true")
+    s.add_argument("--allow-system-reset", action="store_true",
+                   help="lab only: allow controls/targets that reset or wipe the whole application data")
     s.add_argument("--allow-account-delete", action="store_true",
                    help="free mode: run 'delete account' as the very last action (after logout + relogin)")
     s.add_argument("--lab-captcha", default="deny", choices=["deny", "allow"],

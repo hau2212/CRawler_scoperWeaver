@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v3.1.1) — reference
+# api-recon (UI API crawler v3.1.2) — reference
 
 ## A. Valid form data
 
@@ -93,6 +93,7 @@ pass `--screenshot shots/<A>.png` to `fail`.
 | `inactive_unknown` | failed | (ledger) control never became usable, cause unknown |
 | `dependency_cycle` | failed | A needs B and B needs A |
 | `unexpected_navigation` | failed | flow jumped somewhere it cannot continue from |
+| `blocked_system` | skipped | resets or wipes the whole application data (button, dialog, route, API target): never run |
 | `blocked_captcha`, `blocked_mfa` | blocked | human verification required |
 | `skipped_session_terminating` | skipped | (ledger) deferred to the terminal phase |
 | `terminal_not_allowed` | skipped | (ledger) password change disabled / account deletion |
@@ -173,6 +174,13 @@ pass `--screenshot shots/<A>.png` to `fail`.
   makes the engine run the form that created that kind of data again (same screen type, the
   producer of the matching resource first) and then retry the control, once per action, at most
   12 times per run.
+- **v3.1.2**: a `prompt()` dialog is answered with a value (field rules on its message, else
+  `SWTEST-<run> edited`): accepting it empty gives the app "" and an edit-by-prompt sends nothing.
+  Late-phase order: edits, then the delete icons of rows inside a page (comments, attachments),
+  then the page's own Delete (it takes the page and its rows with it), bulk last. Controls,
+  dialogs, routes and API targets that reset/wipe/reseed the whole application
+  (`RESET DB`, `/system/reset`, `/seed`) are never run (`blocked_system`); `init
+  --allow-system-reset` lifts this for a lab that wants it.
 - **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
   find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
   most 12, created when the queue runs empty). Plain clicks the engine could not do are
