@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v3.0): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.1): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v3.0, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.1, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,23 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v3.1: đặt tên cho nút chỉ có icon
+
+Snapshot accessibility không có tên cho nút chỉ có icon (thùng rác, bút chì, máy bay giấy, "x"),
+nên v3.0 gộp mọi nút như vậy thành một action (`button|`): nút sửa/xoá/gửi bị gộp, nút xoá xuất
+hiện sau khi upload bị coi là đã biết. v3.1 chạy một `eval` sau mỗi snapshot, đọc bằng chứng
+trong DOM (handler `onclick`, test id, tooltip, class icon, ô nhập ngay bên cạnh) và đặt tên ổn
+định như `delete attachment [icon]`, `edit comment [icon]`, `send comment [icon]`. Tên này dùng
+cho phân loại (xoá → destructive, sửa → modify, gửi cạnh ô nhập → submit có điền form), gộp
+anh em và tìm lại phần tử. Không có bằng chứng thì tên theo ngữ cảnh + vị trí trong hàng
+(`icon comment (b) [icon]`), không bao giờ gộp chung nữa. Icon không rõ chức năng mà bật hộp
+xác nhận thì nội dung hộp quyết định ("Delete ...?" → huỷ ngay, chạy lại ở phase late cùng các
+thao tác xoá; xoá tài khoản/đăng xuất → luật terminal; còn lại → chấp nhận).
+
+Đã thử: app giả lập vmplab9 (bình luận + đính kèm): v3.0 thiếu POST/PUT/DELETE comment và
+DELETE attachment, v3.1 chạm đủ. Juice Shop: nút trừ/cộng/xoá trong giỏ, sửa/xoá địa chỉ, xoá
+thẻ được tách đúng.
 
 ## Mới trong v3.0: engine crawl dẫn hướng theo độ phủ API
 

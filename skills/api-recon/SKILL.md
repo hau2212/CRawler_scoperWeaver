@@ -171,7 +171,7 @@ with `CS run`. `relogin` also restores the tab's sessionStorage saved next to `a
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.0"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.1"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```

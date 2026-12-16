@@ -35,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "3.0"
+VERSION = "3.1"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -264,7 +264,10 @@ REF_RE = re.compile(r"\[ref=([a-z0-9]+)\]")
 BOX_RE = re.compile(r"box[=:]\s*\[?\s*(-?[\d.]+)[,\s]+(-?[\d.]+)[,\s]+(-?[\d.]+)[,\s]+(-?[\d.]+)")
 
 
-def parse_snapshot(text):
+def parse_snapshot(text, hints=None):
+    """Elements of a playwright-cli snapshot. `hints` (ref -> label, from the `.hints.json` sidecar
+    that take_snapshot writes) names the controls the snapshot shows without a name (icon buttons):
+    see read_snapshot / annotate_unnamed."""
     elements, stack, last_link = [], [], None
     order = 0
     for raw in text.splitlines():
@@ -317,6 +320,7 @@ def parse_snapshot(text):
             if role == "link":
                 last_link = el
         stack.append((indent, role))
+    annotate_unnamed(elements, hints)
     if elements and all(e["box"] for e in elements):
         elements.sort(key=lambda e: (round(e["box"][1] / 12.0), e["box"][0], e["order"]))
     for i, e in enumerate(elements):
@@ -328,6 +332,389 @@ def parse_snapshot(text):
         e["nth"] = seen.get(k, 0)
         seen[k] = e["nth"] + 1
     return elements
+
+
+# --------------------------------------------------------------------------
+# Unnamed controls (icon buttons). The accessibility snapshot names a control from its text,
+# aria-label, title or alt only, so an icon button (trash, pencil, paper plane, "x", a material
+# ligature hidden from assistive tech) has NO name. Every such button used to get the same
+# token `button|` -> edit / delete / send buttons of a page merged into one action, and a delete
+# icon that appeared after an upload was "already known". v3.1: right after each snapshot one
+# eval reads the DOM evidence of every unnamed control (matched by its box: the snapshot boxes
+# are the viewport rectangles) and derives its function -> a stable synthetic name such as
+# "delete attachment [icon]" that the rest of the ledger (token, kind, siblings, locate) uses.
+# --------------------------------------------------------------------------
+ANNOTATE_ROLES = {"button", "link", "menuitem", "tab", "treeitem", "clickable"}
+HAS_WORD_RE = re.compile(r"[^\W_]", re.U)
+SYMBOL_VERBS = {
+    "×": "close", "✕": "close", "✖": "close", "⨯": "close", "╳": "close", "✗": "close", "✘": "close",
+    "+": "add", "＋": "add", "➕": "add", "−": "decrease", "–": "decrease", "-": "decrease", "➖": "decrease",
+    "✎": "edit", "✏": "edit", "🖉": "edit", "🖊": "edit", "📝": "edit", "🗑": "delete", "🗙": "close",
+    "⋮": "more", "⋯": "more", "…": "more", "⁝": "more", "☰": "menu", "≡": "menu", "✓": "save", "✔": "save",
+    "🔍": "search", "🔎": "search", "↻": "refresh", "⟳": "refresh", "🔄": "refresh", "⚙": "settings",
+    "★": "favorite", "☆": "favorite", "♥": "favorite", "❤": "favorite", "♡": "favorite", "👁": "view",
+    "📎": "upload", "⬇": "download", "⤓": "download", "📋": "copy", "🔗": "share", "✉": "send", "➤": "send",
+    "➜": "next", "→": "next", "←": "previous",
+}
+# word -> function (icon names, handler names, test ids, tooltips; joined pairs cover "paper-plane")
+HINT_VERBS = {
+    "delete": ("delete", "del", "remove", "rm", "trash", "trashcan", "bin", "garbage", "destroy", "erase",
+               "discard", "unlink", "deletion", "xoa"),
+    "clear": ("clear", "eraser"),
+    "edit": ("edit", "pen", "pencil", "modify", "rename", "editing", "penalt", "pentosquare", "sua"),
+    "send": ("send", "plane", "paperplane", "submit", "post", "publish", "gui"),
+    "save": ("save", "floppy", "disk", "check", "tick", "done", "confirm", "ok", "apply", "luu"),
+    "upload": ("upload", "attach", "paperclip", "clip", "import", "cloudupload"),
+    "download": ("download", "export", "clouddownload"),
+    "log out": ("logout", "logoff", "signout", "poweroff", "rightfrombracket", "arrowrightfrombracket"),
+    "add": ("add", "plus", "create", "new", "insert", "append", "them"),
+    "decrease": ("minus", "decrement", "decrease", "subtract", "dec"),
+    "increase": ("increment", "increase", "inc"),
+    "copy": ("copy", "clone", "duplicate", "clipboard"),
+    "share": ("share",),
+    "favorite": ("star", "heart", "like", "favorite", "favourite", "bookmark", "wishlist"),
+    "refresh": ("refresh", "sync", "reload", "rotate", "redo", "repeat", "retry", "arrowsrotate"),
+    "settings": ("cog", "gear", "settings", "setting", "sliders", "wrench", "preferences", "config", "configure"),
+    "search": ("search", "magnifying", "magnifier", "magnifyingglass", "find", "lookup"),
+    "filter": ("filter", "funnel"),
+    "sort": ("sort", "sorting"),
+    "next": ("next", "forward", "arrowright", "chevronright", "angleright", "caretright", "navigatenext"),
+    "previous": ("previous", "prev", "backward", "arrowleft", "chevronleft", "angleleft", "caretleft",
+                 "navigatebefore"),
+    "reply": ("reply",),
+    "comment": ("comment", "comments", "chat", "speech"),
+    "more": ("ellipsis", "dots", "more", "kebab", "overflow", "options", "meatball", "morevert", "morehoriz"),
+    "menu": ("bars", "hamburger", "menu", "navicon", "burger"),
+    "expand": ("chevron", "caret", "angle", "expand", "collapse", "toggle", "unfold", "expandmore",
+               "expandless"),
+    "view": ("eye", "view", "show", "preview", "details", "detail", "info", "open", "visibility", "visible"),
+    "print": ("print",),
+    "close": ("close", "times", "xmark", "x", "cancel", "dismiss", "clearx"),
+}
+HINT_ORDER = list(HINT_VERBS)          # precedence when one string names several functions
+HINT_WORD = {}
+for _v, _ws in HINT_VERBS.items():
+    for _w in _ws:
+        HINT_WORD.setdefault(_w, _v)
+HINT_WEIGHT = {"onclick": 3, "href": 3, "action": 3, "testid": 3, "tip": 3, "title": 3,
+               "lig": 2.5, "icon": 2.5, "sym": 2.5, "id": 2, "name": 2, "cls": 2, "value": 2,
+               "danger": 1, "input": 1, "submit": 1}
+NOUN_SOURCES = ("onclick", "href", "action", "testid", "tip", "title", "id", "name", "cls", "value", "input")
+JS_WORDS = {"function", "return", "if", "else", "var", "let", "const", "this", "event", "window", "document",
+            "true", "false", "null", "undefined", "prevent", "default", "stop", "propagation", "confirm",
+            "alert", "prompt", "handle", "handler", "on", "do", "async", "await", "self", "app", "vm"}
+HINT_GENERIC = set((
+    "btn button buttons icon icons fa fas far fal fab fad fass fa-solid solid regular light thin duotone sharp "
+    "bi mdi material symbols outlined round rounded lucide feather heroicon heroicons ion ionicon svg sm lg xs md "
+    "xl xxl primary secondary tertiary outline link text ghost flat raised stroked mat mdc mini ng small large ml "
+    "mr mt mb mx my px py pl pr pt pb me ms gap shadow border hover focus active disabled item items row rows col "
+    "cell action actions control controls ctrl el js the an of to for and this event id onclick click handle "
+    "handler function return false true null undefined window document ripple focusable aria hidden data testid "
+    "alt trigger var let const if app state current list box wrapper container wrap card section div span li ul "
+    "tr td th table group panel content body inner outer main form fieldset field input area block inline flex "
+    "grid float right left top bottom end start center pull cursor pointer clickable touch target layer indicator "
+    "label wide full width height square circle png jpg jpeg gif webp img image images assets static sprite use "
+    "href xlink symbol hash em ui ux ant mui chakra mantine base root tooltip title tip describedby cdk persistent "
+    "textarea write enter type your here please message new add edit delete remove value name element elements "
+    "dark white black red green blue gray grey danger success warning info muted btns tool toolbar tools inline "
+    "selected mdc-button mat-mdc unbounded").split())
+
+
+def is_unnamed(el):
+    """A control the snapshot shows without a usable name: no letter or digit in it (icon only,
+    or a symbol such as '×' '+' '⋮'). Pagination arrows keep their own handling."""
+    if el.get("role") not in ANNOTATE_ROLES:
+        return False
+    nm = (el.get("name") or "").strip()
+    if HAS_WORD_RE.search(nm):
+        return False
+    return not (nm and PAGINATION_RE.search(nm))
+
+
+def ev_words(text, code=False):
+    s = str(text or "")
+    if code:                                   # handler code: drop string literals (ids, messages)
+        s = re.sub(r"(['\"`])(?:\\.|(?!\1).)*\1", " ", s)
+    s = re.sub(r"\b\w*\d\w*\b", " ", s)            # tokens carrying digits are ids, not words
+    s = re.sub(r"([a-z])([A-Z])", r"\1 \2", s)
+    return [w for w in re.split(r"[^a-z]+", s.lower()) if w]
+
+
+def hint_verbs(words):
+    ws = list(words)
+    joined = ws + [ws[i] + ws[i + 1] for i in range(len(ws) - 1)] + \
+        [ws[i] + ws[i + 1] + ws[i + 2] for i in range(len(ws) - 2)]
+    return {HINT_WORD[w] for w in joined if w in HINT_WORD}
+
+
+NOUN_STOP = set("delete del remove edit add send save submit post update create new open close show view toggle "
+                "click confirm cancel clear upload download copy insert append modify rename publish apply "
+                "trash pen pencil plus minus times xmark eye check tick done".split())
+
+
+def hint_nouns(words, limit=2, verb=""):
+    out = []
+    for w in words:
+        if len(w) < 3 or w in HINT_GENERIC or w in NOUN_STOP or w in JS_WORDS or w in out:
+            continue
+        if verb and HINT_WORD.get(w) == verb:
+            continue
+        out.append(w)
+        if len(out) >= limit:
+            break
+    return out
+
+
+ROWISH_RE = re.compile(r"(^|[^a-z])(li|tr|row|listitem|gridcell|item|chip|tag|token|badge|pill|attachment|file|"
+                       r"entry|card|upload)", re.I)
+
+
+BAR_CTX_RE = re.compile(r"(toolbar|navbar|nav-?bar|app-?bar|top-?bar|header|search|menu|dialog|modal|snack|toast|"
+                        r"alert|banner|notification)", re.I)
+
+
+def derive_label(el, js_ev=None, ctx="", slot=-1):
+    """Synthetic name of an unnamed control from its evidence -> (label, function) or (None, '')
+    when the control must stay as it is (a clickable tile with text of its own)."""
+    nm = (el.get("aname") if el.get("synthetic") else el.get("name")) or ""
+    nm = nm.strip()
+    ev = list(js_ev or [])
+    if el.get("value"):
+        ev.append(["lig", el["value"]])
+    sym = nm if nm else ""
+    for ch in sym:
+        if ch in SYMBOL_VERBS:
+            ev.append(["sym", SYMBOL_VERBS[ch]])
+            break
+    if el.get("role") == "clickable":
+        own = " ".join(t for s, t in ev if s == "lig")
+        if HAS_WORD_RE.search(own) and not hint_verbs(ev_words(own)):
+            return None, ""                # a tile/card that carries its own text: unchanged
+        if not js_ev and not any(s in ("sym", "lig") for s, _ in ev):
+            return None, ""
+    best = None
+    for i, (src, text) in enumerate(ev):
+        code = src in ("onclick", "href", "action")
+        ws = ev_words(text, code)
+        if src in ("tip", "title") and len(ws) > 6:
+            continue                    # a sentence (a description, a hint) is not a control label
+        if src == "lig" and len(ws) > 3:
+            continue
+        if code:
+            ws = [w for w in ws if w not in JS_WORDS]
+        if src == "danger":
+            verbs = {"delete"}
+        elif src in ("input", "submit"):
+            verbs = {"send"}
+        else:
+            if src not in ("icon", "lig", "sym", "cls", "title"):
+                ws = [w for w in ws if w != "x"]          # a lone "x" means close only as an icon
+            verbs = hint_verbs(ws)
+        if not verbs:
+            continue
+        v = min(verbs, key=HINT_ORDER.index)
+        cand = (HINT_WEIGHT.get(src, 1), -HINT_ORDER.index(v), -i)
+        if best is None or cand > best[0]:
+            best = (cand, v, src, ws)
+    verb = best[1] if best else ""
+    noun = []
+    if best and best[2] in NOUN_SOURCES:
+        noun = hint_nouns(best[3], limit=1 if best[2] == "input" else 2, verb=verb)
+    if not noun:
+        for src, text in ev:
+            if src in ("testid", "id", "name", "onclick", "action") and not hint_verbs(ev_words(text)):
+                noun = hint_nouns(ev_words(text), verb=verb)
+                if noun:
+                    break
+    if not noun and ctx:
+        noun = hint_nouns(ev_words(ctx), limit=1, verb=verb)
+    if verb == "close" and el.get("region") not in ("dialog", "chrome") and ctx and ROWISH_RE.search(ctx) \
+            and not BAR_CTX_RE.search(ctx):
+        verb = "remove"                    # an "x" on a list row / chip / file removes it
+    mark = f"[{nm}]" if nm else "[icon]"
+    if verb:
+        return " ".join([verb] + noun[:2]) + " " + mark, verb
+    slot_s = f" ({chr(97 + slot)})" if 0 <= slot < 26 else ""
+    ckey = ""
+    if ctx:                                  # the row's own class (or tag) keeps two kinds of rows apart
+        tail = ctx.split(".", 1)[1] if "." in ctx else ctx.split("#")[0]
+        ckey = next((w for w in ev_words(tail) if w not in ("div", "span")), "")
+    return f"icon {' '.join(noun[:1]) or ckey or el.get('role', 'control')}{slot_s} {mark}".replace("  ", " "), ""
+
+
+def annotate_unnamed(elements, hints):
+    """Give every unnamed control its synthetic name (sidecar hints when present, else what the
+    snapshot itself shows: an icon ligature or a symbol)."""
+    for e in elements:
+        if not is_unnamed(e):
+            continue
+        h = (hints or {}).get(e["ref"]) if e.get("ref") else None
+        if h is not None:
+            label, verb = h.get("label"), h.get("verb", "")
+        else:
+            label, verb = derive_label(e)
+            if e["role"] in ("clickable",) and not verb:
+                label = None
+        if not label:
+            continue
+        e["aname"], e["name"], e["hint"], e["synthetic"] = e["name"], label, verb, True
+
+
+HINT_JS = r"""(() => {
+const T = __TARGETS__;
+const INTER = 'button,a[href],input,select,textarea,summary,[role],[onclick],[tabindex]';
+const all = Array.from(document.querySelectorAll('body *'));
+const cache = new Map();
+const R = e => { let r = cache.get(e); if (!r) { const b = e.getBoundingClientRect(); r = [b.left, b.top, b.width, b.height]; cache.set(e, r); } return r; };
+const isI = e => { try { return e.matches(INTER) || getComputedStyle(e).cursor === 'pointer'; } catch (x) { return false; } };
+const used = new Set();
+const near = (r, b) => Math.abs(r[0] - b[0]) <= 2 && Math.abs(r[1] - b[1]) <= 2 && Math.abs(r[2] - b[2]) <= 2 && Math.abs(r[3] - b[3]) <= 2;
+const byBox = b => { let best = null, bi = false;
+  for (const e of all) { if (used.has(e)) continue; const r = R(e); if (!r[2] && !r[3]) continue; if (!near(r, b)) continue;
+    const ei = isI(e); if (!best || (ei && !bi)) { best = e; bi = ei; } }
+  return best; };
+const plain = e => { if ((e.getAttribute('aria-label') || e.getAttribute('title') || '').trim()) return false;
+  const w = document.createTreeWalker(e, NodeFilter.SHOW_TEXT); let s = '', n;
+  while ((n = w.nextNode())) { let hid = false; for (let p = n.parentElement; p && p !== e.parentElement; p = p.parentElement) { if (p.getAttribute && p.getAttribute('aria-hidden') === 'true') { hid = true; break; } } if (!hid) s += n.textContent; }
+  return !/[\p{L}\p{N}]/u.test(s); };
+let pool = null;
+const byOrder = () => { if (!pool) pool = all.filter(e => e.matches('button,[role=button],a,[role=link],[role=menuitem],[role=tab]') && R(e)[2] > 0 && plain(e));
+  while (pool.length && used.has(pool[0])) pool.shift(); return pool.shift() || null; };
+const tx = s => (s || '').replace(/\s+/g, ' ').trim().slice(0, 160);
+const BTN = 'button,a[href],[role=button],[role=link],[onclick],input[type=button],input[type=submit]';
+const FIELD = 'textarea,input:not([type]),input[type=text],input[type=search],input[type=email],input[type=url],input[type=number],[contenteditable=true],[contenteditable=""]';
+const ownText = p => { let s = '', n; const w = document.createTreeWalker(p, NodeFilter.SHOW_TEXT);
+  while ((n = w.nextNode())) { if (!(n.parentElement && n.parentElement.closest(BTN))) s += n.textContent; if (s.length > 200) break; }
+  return /[\p{L}\p{N}]/u.test(s); };
+const sigOf = p => p.tagName + '.' + (typeof p.className === 'string' ? p.className.trim() : '');
+const repeated = p => { const par = p.parentElement; if (!par) return false; const k = sigOf(p);
+  for (const x of Array.from(par.children)) if (x !== p && sigOf(x) === k) return true; return false; };
+// the row / group a control belongs to: the nearest ancestor that is a list row, repeats, carries
+// data text, holds a field, or holds another control (a toolbar of one icon goes one level up)
+const rowOf = e => { let p = e.parentElement;
+  for (let d = 0; p && d < 6; p = p.parentElement, d++) {
+    if (p === document.body || p === document.documentElement) break;
+    if (p.matches('li,tr,[role=row],[role=listitem],[role=dialog],dialog,form,fieldset') || repeated(p) || ownText(p)
+        || p.querySelector(FIELD) || p.querySelectorAll(BTN).length >= 2) return p; }
+  return e.parentElement; };
+const cn = e => typeof e.className === 'string' ? e.className : (e.getAttribute('class') || '');
+const ev = (e, c) => { const out = []; const add = (k, v) => { v = tx(v); if (v) out.push([k, v]); };
+  const A = n => e.getAttribute(n);
+  for (const at of Array.from(e.attributes)) {
+    if (/^on[a-z]+$/i.test(at.name)) add('onclick', at.value);
+    else if (/^(ng-click|v-on:click|@click|x-on:click|wire:click|hx-(get|post|put|patch|delete)|data-action|data-command|data-bs-target|data-target|data-method|formaction|data-confirm)$/i.test(at.name)) add('action', at.value);
+  }
+  const h = A('href') || ''; if (/^javascript:/i.test(h)) add('href', h);
+  ['data-testid', 'data-test', 'data-test-id', 'data-cy', 'data-qa', 'data-e2e'].forEach(n => add('testid', A(n)));
+  ['data-original-title', 'data-bs-original-title', 'data-tooltip', 'data-tip', 'data-title', 'data-hint', 'data-balloon', 'mattooltip', 'ng-reflect-message', 'ptooltip', 'tooltip', 'aria-description', 'data-label'].forEach(n => add('tip', A(n)));
+  const db = A('aria-describedby'); if (db) db.split(/\s+/).forEach(i => { const d = document.getElementById(i); if (d) add('tip', d.textContent); });
+  add('id', e.id); add('name', A('name'));
+  if (e.tagName === 'INPUT' || e.tagName === 'BUTTON') add('value', A('value'));
+  add('cls', cn(e));
+  let k = 0;
+  for (const c of Array.from(e.querySelectorAll('*'))) { if (++k > 30) break;
+    const tg = c.tagName.toLowerCase();
+    add('icon', cn(c));
+    ['data-icon', 'data-lucide', 'data-feather', 'svgicon', 'fonticon'].forEach(n => add('icon', c.getAttribute(n)));
+    if (/icon/.test(tg)) { add('icon', c.getAttribute('name')); add('icon', c.getAttribute('icon')); }
+    if (tg === 'use') add('icon', c.getAttribute('href') || c.getAttribute('xlink:href'));
+    if (tg === 'img') { add('icon', (c.getAttribute('src') || '').split(/[?#]/)[0].split('/').pop()); add('title', c.getAttribute('alt')); }
+    if (tg === 'title') add('title', c.textContent);
+    add('title', c.getAttribute('title')); add('title', c.getAttribute('aria-label'));
+  }
+  if (e.tagName === 'IMG') add('icon', (A('src') || '').split(/[?#]/)[0].split('/').pop());
+  add('lig', (e.textContent || '').slice(0, 40));
+  if (/(^|[\s_-])(danger|destructive|error)([\s_-]|$)/i.test(cn(e))) add('danger', 'danger');
+  if ((e.type === 'submit' || A('type') === 'submit') && e.form) add('submit', 'submit');
+  if (c && c !== document.body && c !== document.documentElement) { const f = c.querySelector(FIELD);
+    if (f) add('input', [f.tagName.toLowerCase(), f.getAttribute('placeholder'), f.getAttribute('name'), f.id, f.getAttribute('aria-label')].filter(Boolean).join(' ')); }
+  return out; };
+const ctxOf = (e, c) => { if (!c) return ['', -1];
+  const k = cn(c).trim();
+  const nm = c.tagName.toLowerCase() + (c.id ? '#' + c.id : '') + (k ? '.' + k.split(/\s+/).slice(0, 3).join('.') : '');
+  return [nm.replace(/\d+/g, '').slice(0, 100), Array.from(c.querySelectorAll(BTN)).indexOf(e)]; };
+const res = [];
+for (const t of T) { const e = t[1] === null ? byOrder() : byBox(t.slice(1));
+  if (!e) { res.push({ref: t[0], m: 0}); continue; } used.add(e);
+  const row = rowOf(e); const c = ctxOf(e, row);
+  res.push({ref: t[0], m: 1, tag: e.tagName.toLowerCase(), ev: ev(e, row), ctx: c[0], slot: c[1]}); }
+return JSON.stringify(res);
+})()"""
+HINT_CACHE = {}                      # snapshot sha -> hints (in-process: `CS run` takes many snapshots)
+HINT_TARGETS_MAX = 160
+
+
+def hints_path(snapshot_path):
+    return snapshot_path + ".hints.json"
+
+
+def _snap_sha(text):
+    return hashlib.sha1(text.encode("utf-8", "replace")).hexdigest()[:16]
+
+
+def compute_hints(session, snapshot_path, text=None):
+    """One eval: DOM evidence of every unnamed control of this snapshot -> sidecar
+    `<snapshot>.hints.json` {sha, hints: {ref: {label, verb, src}}}. Never raises."""
+    side = hints_path(snapshot_path)
+    try:
+        if text is None:
+            text = open(snapshot_path, encoding="utf-8", errors="replace").read()
+        sha = _snap_sha(text)
+        hints = HINT_CACHE.get(sha)
+        if hints is None:
+            els = parse_snapshot(text, hints={})
+            targets = [e for e in els if e.get("ref") and (e.get("synthetic") or is_unnamed(e)
+                       or (e["role"] == "clickable" and not e.get("name")))][:HINT_TARGETS_MAX]
+            hints = {}
+            got = {}
+            if targets and session:
+                tl = [[e["ref"], *([round(x, 1) for x in e["box"]] if e.get("box") else [None])] for e in targets]
+                rc, out = pw(session, "eval", HINT_JS.replace("__TARGETS__", json.dumps(tl)), timeout=30)
+                for it in (extract_json_array(out or "") or []):
+                    if isinstance(it, dict) and it.get("ref"):
+                        got[it["ref"]] = it
+            for e in targets:
+                base = dict(e)
+                if e.get("synthetic"):
+                    base["name"] = e.get("aname", "")
+                    base["synthetic"] = False
+                it = got.get(e["ref"]) or {}
+                label, verb = derive_label(base, it.get("ev") if it.get("m") else None,
+                                           it.get("ctx", ""), it.get("slot", -1))
+                if label:
+                    hints[e["ref"]] = {"label": label, "verb": verb, "matched": bool(it.get("m")),
+                                       "ctx": it.get("ctx", "")}
+            if len(HINT_CACHE) > 64:
+                HINT_CACHE.clear()
+            HINT_CACHE[sha] = hints
+        with open(side, "w", encoding="utf-8") as fh:
+            json.dump({"sha": sha, "hints": hints}, fh, ensure_ascii=False)
+        return hints
+    except Exception as ex:                # the crawl never stops for a hint
+        try:
+            with open(side, "w", encoding="utf-8") as fh:
+                json.dump({"sha": "", "hints": {}, "error": str(ex)[:200]}, fh)
+        except OSError:
+            pass
+        return {}
+
+
+def read_snapshot(path, session=None):
+    """parse_snapshot(file) with the sidecar names of unnamed controls. Without a valid sidecar
+    and with a session, the hints are computed now (the page must still be the snapshot's)."""
+    text = open(path, encoding="utf-8", errors="replace").read()
+    hints = None
+    try:
+        side = json.load(open(hints_path(path), encoding="utf-8"))
+        if side.get("sha") == _snap_sha(text):
+            hints = side.get("hints") or {}
+    except (OSError, ValueError):
+        pass
+    if hints is None:
+        hints = HINT_CACHE.get(_snap_sha(text))
+    if hints is None and session:
+        hints = compute_hints(session, path, text)
+    return parse_snapshot(text, hints)
 
 
 # action verb of a control: two links to the same URL template that do different things
@@ -475,6 +862,8 @@ def save_new(path, d):
 # --------------------------------------------------------------------------
 def classify(el, has_fields, scope, base_url):
     name = el["name"] or ""
+    if el.get("synthetic") and el.get("hint") in ("next", "previous"):
+        return "paginate"                 # an arrow icon: next/previous page
     if el["role"] == "link" and el.get("url"):
         full = urljoin(base_url, el["url"])
         sch, host, *_ = url_parts(full)
@@ -609,6 +998,8 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
             "disabled": el["disabled"], "hidden": False, "new_apis": 0,
             "result": None, "token": tok, "created": now(),
         }
+        if el.get("synthetic"):
+            a["synthetic"], a["hint"] = True, el.get("hint", "")
         d["actions"][aid] = a
         st["actions"].append(aid)
         created.append(aid)
@@ -776,7 +1167,7 @@ def cmd_init(args):
             snap = os.path.join(out, "snaps", "init.yaml")
             take_snapshot(d["meta"]["session"], snap)
             if os.path.exists(snap):
-                els = parse_snapshot(open(snap, encoding="utf-8", errors="replace").read())
+                els = read_snapshot(snap)
                 vis = any(re.search(args.auth_marker, e["name"] or "", re.I) for e in els)
                 d["meta"]["auth_marker_visible"] = vis
                 if not vis:
@@ -858,8 +1249,7 @@ def refresh_state(S, sid, url, elements):
 def observe_core(S, url, snapshot_path, from_action=None, title=""):
     """Register the screen in front of the browser. Returns (result, state_id, info)."""
     d, m = S.d, S.m
-    with open(snapshot_path, encoding="utf-8", errors="replace") as f:
-        elements = parse_snapshot(f.read())
+    elements = read_snapshot(snapshot_path, m.get("session"))
     toks = sorted({token(e, url) for e in elements})
     ut = url_tpl(url)
     sig = hashlib.sha1((ut + "\n" + "\n".join(toks)).encode()).hexdigest()[:12]
@@ -987,8 +1377,7 @@ def cmd_observe(args):
             st = S.d["states"].get(args.check)
             if not st:
                 die(f"unknown state {args.check}")
-            with open(args.snapshot, encoding="utf-8", errors="replace") as f:
-                els = parse_snapshot(f.read())
+            els = read_snapshot(args.snapshot, S.m.get("session"))
             toks = {token(e, args.url) for e in els}
             j = jaccard(toks, st["tokens"])
             ok = (url_tpl(args.url) == st["url_tpl"] and j >= 0.85) or j >= 0.93
@@ -1226,19 +1615,21 @@ def pick_next(S):
             a = d["actions"][x]
             if a["status"] != "deferred_terminal":
                 continue
-            if ACCOUNT_KILL_RE.search(a["name"]) and not m.get("allow_account_delete"):
+            said = a["name"] + " " + (a.get("dialog") or "")     # an icon's confirm text counts too
+            if ACCOUNT_KILL_RE.search(said) and not m.get("allow_account_delete"):
                 a["status"] = "skipped"; a["reason"] = "terminal_not_allowed"
                 S.log_issue(x, "terminal_not_allowed", "account deletion/deactivation is never executed")
                 continue
-            if PASSWORD_RE.search(a["name"]) and not m["allow_password_change"]:
+            if PASSWORD_RE.search(said) and not m["allow_password_change"]:
                 a["status"] = "skipped"; a["reason"] = "terminal_not_allowed"
                 S.log_issue(x, "terminal_not_allowed", "password change disabled (allow_password_change=false)")
                 continue
             order.append(x)
         # logout-like strictly last, and only ONE logout is executed per run
-        kills = [x for x in order if ACCOUNT_KILL_RE.search(d["actions"][x]["name"])]
-        non_logout = [x for x in order if not LOGOUT_RE.search(d["actions"][x]["name"]) and x not in kills]
-        logouts = [x for x in order if LOGOUT_RE.search(d["actions"][x]["name"])]
+        said_ = lambda x: d["actions"][x]["name"] + " " + (d["actions"][x].get("dialog") or "")
+        kills = [x for x in order if ACCOUNT_KILL_RE.search(said_(x))]
+        non_logout = [x for x in order if not LOGOUT_RE.search(said_(x)) and x not in kills]
+        logouts = [x for x in order if LOGOUT_RE.search(said_(x))]
         for extra in logouts[1:] + kills[1:]:
             d["actions"][extra]["status"] = "dup"; d["actions"][extra]["reason"] = (logouts or kills)[0]
         # allowed account deletion: after the logout (relogin in between), the very last action
@@ -1419,6 +1810,12 @@ def find_element(elements, a):
         cands = [e for e in elements if e["role"] == a["role"] and norm_name(e["name"]) == norm_name(a["name"])]
     if not cands and a["role"] in ("button", "link", "clickable"):
         cands = [e for e in elements if norm_name(e["name"]) == norm_name(a["name"])]
+    if not cands and a.get("synthetic") and a.get("hint"):
+        # an icon control whose context noun changed (the list became empty, a dialog...): same function
+        cands = [e for e in elements if e.get("synthetic") and e["role"] == a["role"] and e.get("hint") == a["hint"]]
+    if not cands and not (a.get("name") or "").strip():
+        # ledger written before v3.1 (unnamed control recorded with an empty name)
+        cands = [e for e in elements if e["role"] == a["role"] and e.get("synthetic") and not e.get("aname")]
     if not cands:
         return None, []
     el = cands[min(a.get("nth", 0), len(cands) - 1)]
@@ -1433,7 +1830,7 @@ def cmd_locate(args):
         a = S.d["actions"].get(args.action)
         if not a:
             die(f"unknown action {args.action}")
-        els = parse_snapshot(open(args.snapshot, encoding="utf-8", errors="replace").read())
+        els = read_snapshot(args.snapshot, S.m.get("session"))
         el, cands = find_element(els, a)
         if el:
             print(f"REF {el['ref'] or '-'}" + (" DISABLED" if el["disabled"] or not el["ref"] else "") +
@@ -1446,7 +1843,7 @@ def cmd_locate(args):
 
 
 def cmd_inputs(args):
-    els = parse_snapshot(open(args.snapshot, encoding="utf-8", errors="replace").read())
+    els = read_snapshot(args.snapshot)
     rows = [e for e in els if e["role"] in FIELD_ROLES]
     if not rows:
         print("NO_FIELDS")
@@ -1992,7 +2389,7 @@ def cmd_owncheck(args):
         owned = [o for o in S0.d.get("owned", []) if not o.get("deleted")]
         gstat = S0.d.get("guard", {}).get("status", "off")
     snap = os.path.join(out, "snaps", "current.yaml")
-    els = parse_snapshot(open(snap, encoding="utf-8", errors="replace").read())
+    els = read_snapshot(snap)
     el, cands = find_element(els, a)
     if not el:
         print(f"NOTFOUND {a['role']} \"{a['name']}\" on the current screen (data gone? use `need`)")
@@ -2446,6 +2843,13 @@ def cmd_pw(args):
         p = subprocess.run(cmd, env=env)
     except FileNotFoundError:
         die("playwright-cli not found in PATH")
+    if argv[0] == "snapshot" and p.returncode == 0:
+        fn = next((x.split("=", 1)[1] for x in argv if x.startswith("--filename=")), None)
+        if fn and os.path.exists(fn):
+            # the agent's own snapshot gets the same names for icon-only controls as the engine's
+            hs = compute_hints(session, fn)
+            if hs:
+                print(f"icon controls named: {len(hs)} (see `CS locate`)")
     if argv[0] == "close" and env.get("TMPDIR") and env.get("ARTEX_CRAWL_PROXY"):
         try:  # the private proxy config lives only as long as the browser
             os.unlink(os.path.join(env["TMPDIR"], PROXY_CONFIG_NAME))
@@ -2557,9 +2961,15 @@ def current_url(session):
 
 
 def take_snapshot(session, path):
+    try:
+        os.unlink(hints_path(path))          # a sidecar always belongs to its own snapshot
+    except OSError:
+        pass
     rc, out = pw(session, "snapshot", "--boxes", f"--filename={path}")
     if rc != 0 or not os.path.exists(path):
         rc, out = pw(session, "snapshot", f"--filename={path}")
+    if os.path.exists(path):
+        compute_hints(session, path)          # names of the icon-only controls (one eval, if any)
     return os.path.exists(path), out
 
 
@@ -2633,7 +3043,7 @@ def auth_ok(S, snapshot_path, url, session=None):
         return False
     els = None
     if m["auth_marker"]:
-        els = parse_snapshot(open(snapshot_path, encoding="utf-8", errors="replace").read())
+        els = read_snapshot(snapshot_path)
         rx = re.compile(m["auth_marker"], re.I)
         if any(rx.search(e["name"] or "") for e in els):
             return True
@@ -2803,7 +3213,9 @@ def cmd_harvest(args):
         if rc2 == 0 and any(REQ_LINE_RE.match(x) for x in (reqs2 or "").splitlines()):
             reqs = reqs2
     if dialog_open(reqs):
-        print("DIALOG_OPEN a browser dialog blocks the page. Accept it only in the late phase "
+        dm = re.search(r'"(alert|confirm|prompt|beforeunload)" dialog with message "([^"\n]*)"', reqs or "")
+        print(f"DIALOG_OPEN [{dm.group(1) if dm else '?'}] \"{(dm.group(2) if dm else '')[:200]}\" "
+              "a browser dialog blocks the page. Accept it only in the late phase "
               "for the intended action; otherwise `playwright-cli dialog-dismiss`, then re-run harvest.")
         return
     reqfile = os.path.join(out, "tmp", "requests.txt")
@@ -2930,11 +3342,11 @@ def cmd_restore(args):
         take_snapshot(session, cur)
         with S.locked(write=False) as S1:
             a = S1.d["actions"][step]
-            el, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()), a)
+            el, _ = find_element(read_snapshot(cur), a)
         if not el:                          # menus/drawers animate: look once more
             time.sleep(max(1.5, settle * 2))
             take_snapshot(session, cur)
-            el, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()), a)
+            el, _ = find_element(read_snapshot(cur), a)
         if not el or not el.get("ref"):
             print(f"MISMATCH replay step {step} ({a['role']} \"{a['name']}\") not found. "
                   f"Try `relogin` and restore again; if it still fails: fail <A> --reason restore_failed")
@@ -2952,7 +3364,7 @@ def cmd_restore(args):
         same_tpl = url_tpl(url) == Sw.d["states"][plan["target"]]["url_tpl"]
     el0 = None
     if want and same_tpl:
-        el0, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()), want)
+        el0, _ = find_element(read_snapshot(cur), want)
     if not same_tpl or (want and not el0):      # navigation or rendering not finished yet
         time.sleep(max(1.5, settle * 2))
         _, sout = take_snapshot(session, cur)
@@ -2960,14 +3372,14 @@ def cmd_restore(args):
         url = (mu.group(1) if mu else current_url(session)) or url
     with S.locked() as S2:
         st = S2.d["states"][plan["target"]]
-        toks = {token(e, url) for e in parse_snapshot(open(cur, encoding="utf-8", errors="replace").read())}
+        toks = {token(e, url) for e in read_snapshot(cur)}
         j = jaccard(toks, st["tokens"])
         ok = (url_tpl(url) == st["url_tpl"] and j >= 0.85) or j >= 0.93
         how = "MATCH"
         if not ok and args.action and args.action in S2.d["actions"] and url_tpl(url) == st["url_tpl"]:
             # data on the page changed since the first visit (new rows, open panel...):
             # accept if we are on the same address and the control we need is there
-            el, _ = find_element(parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()),
+            el, _ = find_element(read_snapshot(cur),
                                  S2.d["actions"][args.action])
             if el:
                 ok, how = True, "MATCH_BY_ELEMENT"
@@ -2976,7 +3388,7 @@ def cmd_restore(args):
             S2.d["at"] = args.to
             tsid = S2.d["states"][args.to].get("alias_of") or args.to
             refreshed = refresh_state(S2, tsid, url,
-                                      parse_snapshot(open(cur, encoding="utf-8", errors="replace").read()))
+                                      read_snapshot(cur))
         authed = True if S2.m.get("logged_out") else auth_ok(S2, cur, url, session)
     if not authed:
         print("SESSION_LOST during restore -> `session --event lost`, `relogin`, then `restore` again")
@@ -4106,7 +4518,7 @@ def choose_option(S, session, el, raw, cur, variant=0):
         return False
     time.sleep(0.6)
     take_snapshot(session, cur)
-    els = parse_snapshot(open(cur, encoding="utf-8", errors="replace").read())
+    els = read_snapshot(cur)
     opts = [e for e in els if e["role"] == "option" and not e["disabled"] and not e["checked"]
             and not PLACEHOLDER_OPT_RE.match(e["name"] or "")]
     if not opts:
@@ -4135,7 +4547,7 @@ def fill_form(S, session, a, cur, variant=0, submit_name=None):
     Returns (n_filled, notes)."""
     m = S.m if hasattr(S, "m") else S
     raw = open(cur, encoding="utf-8", errors="replace").read()
-    els = parse_snapshot(raw)
+    els = read_snapshot(cur)
     target, _ = find_element(els, a) if a.get("role") not in ("goal",) else (None, [])
     region = target["region"] if target else "main"
     fields = [e for e in els if e["role"] in FIELD_ROLES and e["region"] == region and not e["disabled"]
@@ -4408,12 +4820,12 @@ def engine_step(out, nx):
             how = "search"
         elif kind == "select":
             raw = open(cur, encoding="utf-8", errors="replace").read()
-            el = next((e for e in parse_snapshot(raw) if e["ref"] == ref), None)
+            el = next((e for e in read_snapshot(cur) if e["ref"] == ref), None)
             ok = el and choose_option(S0, session, el, raw, cur)
             how = "select" if ok else "select-none"
         elif is_form:
             raw0 = open(cur, encoding="utf-8", errors="replace").read()
-            otp = [e for e in parse_snapshot(raw0) if e["role"] in ("textbox", "spinbutton")
+            otp = [e for e in read_snapshot(cur) if e["role"] in ("textbox", "spinbutton")
                    and OTP_FIELD_RE.search(e["name"] or "")]
             if otp:
                 return blocked(out, act, "blocked_mfa", f"one-time code field '{otp[0]['name'][:60]}'", res, label)
@@ -4464,6 +4876,30 @@ def engine_step(out, nx):
     h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
     if h.startswith("DIALOG_OPEN") or "\nDIALOG_OPEN" in h:
         accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
+        dm = re.search(r'DIALOG_OPEN \[(\w+|\?)\] "(.*?)" a browser dialog', h, re.S)
+        if a.get("synthetic") and not accept and dm and dm.group(1) in ("confirm", "prompt"):
+            # an icon whose function the DOM did not tell: the confirm text does ("Delete this file?")
+            msg = dm.group(2)
+            later = "terminal" if (ACCOUNT_KILL_RE.search(msg) or TERMINAL_RE.search(msg)) else \
+                ("destructive" if DESTRUCTIVE_RE.search(msg) or BULK_RE.search(msg) else "")
+            if later:
+                pw(session, "dialog-dismiss")
+                with Store(out).locked() as S:
+                    b = S.d["actions"][act]
+                    b["kind"], b["dialog"] = later, msg[:120]
+                    b["hint"] = b.get("hint") or ("delete" if later == "destructive" else "terminal")
+                    S.remove_everywhere(act)
+                    if later == "terminal":
+                        b["status"] = "deferred_terminal"; S.d["terminal"].append(act)
+                    elif S.m["destructive"] in ("late", "free"):
+                        b["status"] = "deferred_late"; S.d["late"].append(act)
+                    else:
+                        b["status"] = "skipped"; b["reason"] = "skipped_destructive"
+                        S.log_issue(act, "skipped_destructive", f"confirm says: {msg[:80]}")
+                    b["result"] = None
+                res["line"] = f"RUN {label} -> its confirm says \"{msg[:60]}\": {later}, run later (dismissed now)"
+                return res
+            accept = True                     # a neutral confirmation ("Save?", "Continue?")
         pw(session, "dialog-accept" if accept else "dialog-dismiss")
         h = _captured(cmd_harvest, argparse.Namespace(out=out, action=act, settle=None, no_dom_scan=False))
     wrote = re.search(r"^\s*[+=]\s*(?:NEW\s+)?(POST|PUT|PATCH|DELETE)\s", h, re.M)

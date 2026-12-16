@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v3.0) — reference
+# api-recon (UI API crawler v3.1) — reference
 
 ## A. Valid form data
 
@@ -152,6 +152,19 @@ pass `--screenshot shots/<A>.png` to `fail`.
   for edit/delete/terminal actions and dismissed otherwise. A 2xx POST/PUT/PATCH records the
   created resource (`produce`) and wakes the actions waiting for it. A screen that shows the
   run marker displays data a form created: its controls get a bonus.
+- **Icon-only controls (v3.1)**: the accessibility snapshot gives an icon button (trash, pencil,
+  paper plane, "x", a hidden material ligature) no name. Right after each snapshot one `eval`
+  reads the DOM evidence of every unnamed control (matched by its box): inline handler
+  (`onclick="deleteComment(5)"`), test id, tooltip / `aria-describedby`, icon class (`fa-trash`,
+  `lucide-pencil`, `data-icon`, `<use href>`, ligature text), own id/class, a text field right
+  next to it. It becomes a stable name such as `delete attachment [icon]`, `edit comment [icon]`,
+  `send comment [icon]`, `close [×]`, or `icon comment (b) [icon]` (context + position) when
+  nothing names the function. The names live in `<snapshot>.hints.json`; `kind`, siblings,
+  de-dup and `locate` use them like real names (`[icon]` marks them in reports). An icon next to
+  a text area is a form submit (the field gets filled first); an "x" on a list row removes it.
+  An icon whose function the DOM does not tell and that opens a confirm dialog during the crawl:
+  the dialog text decides ("Delete this file?" -> dismissed now, run with the deletes of the late
+  phase; account deletion / logout wording -> terminal rules; anything else is accepted).
 - **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
   find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
   most 12, created when the queue runs empty). Plain clicks the engine could not do are
