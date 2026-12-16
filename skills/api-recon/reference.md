@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v3.1) — reference
+# api-recon (UI API crawler v3.1.1) — reference
 
 ## A. Valid form data
 
@@ -165,6 +165,14 @@ pass `--screenshot shots/<A>.png` to `fail`.
   An icon whose function the DOM does not tell and that opens a confirm dialog during the crawl:
   the dialog text decides ("Delete this file?" -> dismissed now, run with the deletes of the late
   phase; account deletion / logout wording -> terminal rules; anything else is accepted).
+- **Before the terminal phase (v3.1.1)**: deletes or screens registered after the late phase (HELP
+  work, a screen opened late) are not left behind: if the late list, the queue or the retry list
+  still holds work, the engine goes back once (crawl -> final pass -> late) before the terminal
+  actions. In the late phase an edit of the same screen that has not run yet goes before its
+  delete. An edit/delete/icon control whose row is gone (deleted earlier, a reset, another role)
+  makes the engine run the form that created that kind of data again (same screen type, the
+  producer of the matching resource first) and then retry the control, once per action, at most
+  12 times per run.
 - **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
   find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
   most 12, created when the queue runs empty). Plain clicks the engine could not do are

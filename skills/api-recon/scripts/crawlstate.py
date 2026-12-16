@@ -35,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "3.1"
+VERSION = "3.1.1"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -1591,9 +1591,24 @@ def pick_next(S):
         # destructive actions run after the whole crawl so they cannot remove
         # data that other flows still need (issue 6)
         while d["late"]:
-            x = d["late"].pop(0)
-            if d["actions"][x]["status"] == "deferred_late":
-                d["actions"][x]["status"] = "pending"
+            x = d["late"][0]
+            ax = d["actions"][x]
+            if ax["status"] == "deferred_late" and ax["kind"] in ("destructive", "bulk"):
+                # an edit of the same screen that has not run yet goes first: once the record is
+                # deleted its edit control is gone (v3.1.1)
+                first = [y for lst in ("stack", "queue", "low", "waiting") for y in d[lst]
+                         if d["actions"][y]["state"] == ax["state"] and d["actions"][y]["status"] in ("pending", "waiting")
+                         and (d["actions"][y]["kind"] == "modify" or (d["actions"][y].get("synthetic")
+                                                                     and d["actions"][y]["kind"] == "click"))]
+                if first:
+                    y = first[0]
+                    S.remove_everywhere(y)
+                    d["actions"][y]["status"] = "pending"
+                    S.event("edit_before_delete", edit=y, delete=x)
+                    return y
+            d["late"].pop(0)
+            if ax["status"] == "deferred_late":
+                ax["status"] = "pending"
                 return x
         # screens discovered during the late phase get one more crawl round
         pending = [x for lst in ("queue", "low") for x in d[lst] if d["actions"][x]["status"] == "pending"]
@@ -1608,6 +1623,22 @@ def pick_next(S):
     if m["phase"] == "terminal" and [x for x in d.get("help", []) if x in d["actions"]] \
             and not m.get("help_waived"):
         return "__HELP__"
+
+    if m["phase"] == "terminal" and not m.get("late_reloop"):
+        # deletes / screens registered after the late phase (HELP work, screens opened in the terminal
+        # phase) would never run: one more round crawl -> final pass -> late before the terminal
+        # actions, once (v3.1.1)
+        late_left = [x for x in d["late"] if d["actions"][x]["status"] == "deferred_late"]
+        crawl_left = [x for lst in ("stack", "queue", "low") for x in d[lst] if d["actions"][x]["status"] == "pending"]
+        wait_left = [x for x in d["waiting"] if d["actions"][x]["status"] in ("waiting", "inactive_unknown")]
+        if late_left or crawl_left or wait_left:
+            m["late_reloop"] = True
+            m["phase"] = "crawl" if (crawl_left or wait_left) else "late"
+            if m["phase"] == "late":
+                d["late"].sort(key=lambda x: {"modify": 0, "destructive": 1, "bulk": 2}.get(d["actions"][x]["kind"], 1))
+            S.event("phase", phase=m["phase"], reason="items left before the terminal phase",
+                    late=len(late_left), pending=len(crawl_left), waiting=len(wait_left))
+            return pick_next(S)
 
     if m["phase"] == "terminal":
         order = []
@@ -4689,6 +4720,53 @@ def blocked(out, act, reason, why, res, label):
     return res
 
 
+def recreate_then_retry(out, act):
+    """An edit/delete (or icon) control of a row is gone: the row was deleted (an earlier delete, a
+    reset, another role). Run again the form that created that kind of data on the same screen type,
+    then retry this action. Once per action (v3.1.1). Returns the producer action id or None."""
+    with Store(out).locked() as S:
+        d = S.d
+        b = d["actions"].get(act)
+        if not b or b.get("recreated") or not (b.get("synthetic") or b["kind"] in ("modify", "destructive")):
+            return None
+        if S.m.get("recreates", 0) >= 12:
+            return None
+        st = d["states"].get(b["state"]) or {}
+        tpl = st.get("url_tpl")
+        prod = None
+        # the data this control works on: "delete comment [icon]" -> producers of "comment(s)" first
+        words = [w for w in ev_words(b.get("name", "")) if len(w) >= 3 and w not in HINT_GENERIC
+                 and w not in NOUN_STOP]
+        stem = lambda w: re.sub(r"(ies|es|s)$", "", w.lower())[:6]
+        prods = sorted(d.get("producers", {}).items(),
+                       key=lambda kv: 0 if any(stem(w) == stem(kv[0]) for w in words) else 1)
+        for res_, lst in prods:
+            for x in lst:
+                p = d["actions"].get(x)
+                if p and p["id"] != act and p.get("kind") in ("submit", "subgoal", "flow") \
+                        and (d["states"].get(p["state"]) or {}).get("url_tpl") == tpl:
+                    prod = p
+                    break
+            if prod:
+                break
+        if not prod:
+            return None
+        b["recreated"] = True
+        b["status"] = "pending"
+        S.remove_everywhere(act)
+        cid = S.nid("A")
+        clone = {k: v for k, v in prod.items() if k not in ("id", "status", "result", "new_apis", "retries")}
+        clone.update({"id": cid, "kind": "subgoal", "status": "pending", "retries": 0, "clone_of": prod["id"],
+                      "needs": [], "new_apis": 0, "result": None, "disabled": False, "followed": True,
+                      "created": now(), "recreate_for": act})
+        d["actions"][cid] = clone
+        d["stack"].append(act)          # retried right after the clone
+        d["stack"].append(cid)          # popped first
+        S.m["recreates"] = S.m.get("recreates", 0) + 1
+        S.event("recreate", action=act, producer=prod["id"], clone=cid)
+        return prod["id"]
+
+
 def defer_action(out, act, why, res, label, help_kind=False):
     with Store(out).locked() as S:
         a = S.d["actions"][act]
@@ -4808,6 +4886,10 @@ def engine_step(out, nx):
             loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
             ref, disabled = _ref_of(loc)
         if not ref:
+            prod = recreate_then_retry(out, act)
+            if prod:
+                res["line"] = f"RUN {label} -> control gone (row deleted?): re-create data with {prod}, then retry"
+                return res
             if kind not in HELP_KINDS:
                 return defer_action(out, act, "control not found: " + " ".join(loc.split())[:160], res, label)
             return to_help("control not found on the screen: " + " ".join(loc.split())[:200])

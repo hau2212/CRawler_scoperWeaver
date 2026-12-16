@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v3.1): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.1.1): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v3.1, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.1.1, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -86,6 +86,16 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   `.playwright/cli.config.json` với nội dung `{"browser":{"launchOptions":{"chromiumSandbox":false}}}`
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
+
+## Mới trong v3.1.1: không bỏ sót việc còn lại trước phase terminal
+
+- Thao tác xoá được ghi vào hàng đợi late *sau khi* phase late đã chạy (khi xử lý HELP, hoặc màn
+  hình mở muộn) trước đây bị treo tới `done`. Giờ trước khi chạy action terminal, nếu hàng đợi
+  late, hàng đợi crawl hoặc retry còn việc, engine quay lại một lần (crawl → final pass → late).
+- Trong phase late, thao tác sửa của cùng màn hình chạy trước thao tác xoá.
+- Nút sửa/xoá/icon của một hàng không còn (đã bị xoá trước đó, bị reset, role khác xoá): engine
+  chạy lại form đã tạo loại dữ liệu đó (ưu tiên đúng loại, ví dụ "comment"), rồi thử lại nút đó.
+  Mỗi action một lần, tối đa 12 lần mỗi run.
 
 ## Mới trong v3.1: đặt tên cho nút chỉ có icon
 
