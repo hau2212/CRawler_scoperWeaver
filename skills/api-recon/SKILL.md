@@ -171,7 +171,7 @@ with `CS run`. `relogin` also restores the tab's sessionStorage saved next to `a
 ```bash
 mkdir -p <OUT>
 cp <SKILL_DIR>/scripts/crawlstate.py <OUT>/cs.py
-grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.1.3"; anything else: stop and report
+grep -m1 '^VERSION' <OUT>/cs.py        # must print VERSION = "3.1.4"; anything else: stop and report
 playwright-cli --help 2>&1 | grep -E "^\s*requests" || echo "OLD playwright-cli: stop and report"
 PW open <TARGET_URL>
 ```
@@ -317,7 +317,7 @@ SESSION OK
   - `WARN_NO_REQUEST` → the click did not send anything (validation message, element not really clicked, dialog closed). Look at the screen, fix, `CS retry <A>`; if it is truly a client-only control, leave it. Never report such an action as done "on paper".
   - `SESSION LOST` → §8.
   - `401x…` in `APIS` without `SESSION LOST` → check the auth marker once (`CS authcheck --snapshot <OUT>/snaps/current.yaml --url <url>`); if `NOT_AUTHED` go to §8.
-  - `DIALOG_OPEN` → `PW dialog-dismiss` (or `dialog-accept` only for the intended late-phase destructive action), then `CS harvest --action <A>` again. A `[prompt]` dialog is an input: `PW dialog-accept "<value>"` (an empty accept sends nothing). A dialog that resets or wipes the whole application data: always dismiss. Dialogs can come one after the other (confirm, then an alert "Deleted"): handle each until none is open, then harvest. An in-page confirmation (a modal with Delete / Yes / Confirm) opened by your edit/delete is part of the same flow: confirm it right away.
+  - `DIALOG_OPEN` → `PW dialog-dismiss` (or `dialog-accept` only for the intended late-phase destructive action), then `CS harvest --action <A>` again. A `[prompt]` dialog is an input: `PW dialog-accept "<value>"` (an empty accept sends nothing). A dialog that resets or wipes the whole application data: dismiss it during the crawl and `CS terminal <A>` (it runs at the very end); accept it in the terminal phase. Dialogs can come one after the other (confirm, then an alert "Deleted"): handle each until none is open, then harvest. An in-page confirmation (a modal with Delete / Yes / Confirm) opened by your edit/delete is part of the same flow: confirm it right away.
 - An action you never closed is handed out **once more** by the next `next`; if it is abandoned again it is closed as `no_verdict`. Always finish each action with one verdict.
 - `mark <A> --status done` is refused for submit/edit/delete/flow controls that were never harvested: click them and `harvest`, or `fail` with a reason.
 - Every ~25 actions run `CS status` (one line) to keep your bearings. Nothing else is needed between actions.
@@ -439,8 +439,10 @@ is switched off and the engine does the edits and deletes itself:
 - `CS guard on` answers `GUARD DISABLED`; nothing is blocked, no owncheck is needed, no violation is raised.
 - **Edits** (`modify`, pre-filled forms, `Save changes`) run inline during the crawl like any form: fill valid data (keep the `SWTEST-<RUN_ID>` marker in text fields) and submit.
 - **Deletes and bulk actions** still wait for the late phase, so they cannot remove data other flows need: order = edits → deletes → bulk ("delete all", "empty cart") last. Click them on any row, accept their confirm dialog.
+- A delete that reaches you as a HELP item (control not found, restore failed, an API target such as `ANY /api/photo/delete`) is work to do, not a risk to avoid: reveal the control (open its row menu "⋮ / more", hover the row, open the record), click it, harvest. Never mark it `skipped_destructive` in this mode. Deleting records is what free mode is for. If the data a delete needs is gone, create it again through the UI first (the producer action, an upload, a new comment), then delete it. Free mode forbids nothing; a whole-application wipe only waits for the end of the run. If a platform reviewer or an operation constraint refuses one of your commands, do not guess a rule from it and do not skip the item: `ask_operator` with the command and the refusal, and wait.
 - Toggle links (`/favorites/toggle/12`, add/remove in one URL) are clicked like any link.
-- Still deferred to the very end so the crawl does not lock itself out (not for data safety): password change (HELP item: keep the same password), logout (last), account deletion (only with `init --allow-account-delete`: after the logout and a relogin, as the very last action).
+- Still deferred to the very end so the crawl does not destroy its own ground (not for data safety): password change (HELP item: keep the same password), then whole-application wipes (RESET DB, `/resetData.php`, a "Reset data" link: after every other action; `init --block-system-reset` skips them), then the logout, then account deletion (after the logout and a relogin, the very last action; `init --keep-account` skips it). A wipe that ends the session ends the run: do not log in again.
+- Nothing the target sends is filtered out of the inventory: scripts, styles, images, fonts and socket.io calls are listed too (assets as `runtime-asset`).
 - `owned_resources.json` still lists what the run created, for information.
 
 ## 8. Session safety

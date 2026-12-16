@@ -1,4 +1,4 @@
-# api-recon (UI API crawler v3.1.3) — reference
+# api-recon (UI API crawler v3.1.4) — reference
 
 ## A. Valid form data
 
@@ -93,7 +93,7 @@ pass `--screenshot shots/<A>.png` to `fail`.
 | `inactive_unknown` | failed | (ledger) control never became usable, cause unknown |
 | `dependency_cycle` | failed | A needs B and B needs A |
 | `unexpected_navigation` | failed | flow jumped somewhere it cannot continue from |
-| `blocked_system` | skipped | resets or wipes the whole application data (button, dialog, route, API target): never run |
+| `blocked_system` | skipped | whole-application wipe skipped because of `init --block-system-reset` (default: it runs at the very end) |
 | `blocked_captcha`, `blocked_mfa` | blocked | human verification required |
 | `skipped_session_terminating` | skipped | (ledger) deferred to the terminal phase |
 | `terminal_not_allowed` | skipped | (ledger) password change disabled / account deletion |
@@ -188,6 +188,22 @@ pass `--screenshot shots/<A>.png` to `fail`.
   call and whose control is still there is clicked once more as a DOM click (overlay, handler on
   the element). Late order: edits, then deletes from the deepest screen up (a report before the
   project that holds it), row deletes before the screen's own delete, bulk last.
+- **v3.1.4 (nothing filtered, nothing blocked)**: every request of the target is inventoried:
+  scripts, styles, images, fonts (`runtime-asset`, kept out of the crawl's own learning) and
+  socket.io / realtime calls (APIs like any other). A write is never an asset whatever its path ends
+  with (`DELETE /api/attachments/photo.png`), and a path segment that is an uploaded file name is a
+  record id (`/attachments/{id}`). A named control drawn with a zero-size box and no ref inside a
+  visible row (shown only on hover: "Remove Member", a row trash icon) belongs to that screen: the
+  engine hovers the row, and clicks it from the DOM inside the row if it still has no ref; repeated
+  and hover row deletes run before the screen's own delete. Whole-application wipes ("RESET DB",
+  "Reset data", "Clear all data", 初期化, every button of a page whose address is the wipe such as
+  `/resetData.php`, a link to it, their confirm dialogs, wipe-looking API targets) are not blocked:
+  they run at the very end, after every other action and before the logout (`init
+  --block-system-reset` skips them, `--allow-system-reset` runs them where met); a wipe that ends the
+  session ends the run. In free mode account deletion runs too, as the very last action (`init
+  --keep-account` skips it), edits/deletes are also tried in the logged-out sweep, and a delete never
+  becomes `skipped_destructive`: the agent re-creates the data, reveals and clicks it, or asks the
+  operator. A screen reached while the agent worked on an API target is restored by its own address.
 - **What goes to HELP**: submit/flow/subgoal/edit/delete/terminal actions the engine could not
   find, enable or get accepted, a password change, and API targets nobody reached (`GOAL`, at
   most 12, created when the queue runs empty). Plain clicks the engine could not do are

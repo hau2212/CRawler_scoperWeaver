@@ -1,6 +1,6 @@
-# api-recon (UI API crawler v3.1.3): hướng dẫn cho người dùng
+# api-recon (UI API crawler v3.1.4): hướng dẫn cho người dùng
 
-Skill `api-recon` của repo này là bản ui-api-crawler v3.1.3, thay cho bản api-recon cũ
+Skill `api-recon` của repo này là bản ui-api-crawler v3.1.4, thay cho bản api-recon cũ
 (đọc tĩnh JS bundle + mock đăng nhập). Bản cũ đã bị bỏ hẳn: skill này cần tài khoản thật
 của từng role và không còn phân tích JS tĩnh.
 
@@ -87,6 +87,23 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
   trong thư mục làm việc của worker.
 - Sau khi reload, ref có thể có dạng `f1e13` thay vì `e13`. Đây là bình thường, skill đã xử lý được.
 
+## Mới trong v3.1.4: không lọc gì, không chặn gì
+
+- **Không lọc request nào của target**: file js, css, ảnh, font (ghi là `runtime-asset`) và socket.io
+  đều vào danh sách. Asset không được tính là "API mới" khi engine tự học chọn hướng đi, nên tốc độ
+  khám phá không bị lệch. Request ghi (POST/PUT/PATCH/DELETE) không bao giờ bị coi là asset, kể cả
+  `DELETE /api/v1/vulns/attachments/swtest-upload.png`; đoạn path là tên file gộp thành `{id}`.
+- **Nút chỉ hiện khi hover** (box 0×0, không có ref, ví dụ "Remove Member"): engine rê chuột lên dòng
+  rồi bấm, không được thì bấm bằng DOM trong dòng. Xoá theo dòng chạy trước nút xoá cả màn hình.
+- **Reset/wipe toàn bộ dữ liệu không bị chặn nữa**: "RESET DB", "Reset data", "Clear all data",
+  初期化, mọi nút trên trang `/resetData.php`... chạy ở **cuối run**, sau mọi thao tác khác và trước
+  logout, để không phá dữ liệu khi đang crawl. Wipe làm mất phiên thì run kết thúc.
+  `init --block-system-reset` để bỏ qua, `--allow-system-reset` để chạy ngay khi gặp.
+- **Xoá tài khoản** chạy ở chế độ free, là thao tác cuối cùng (sau logout + login lại).
+  `init --keep-account` để giữ tài khoản. Nhớ tạo lại tài khoản trước run sau.
+- Ở chế độ free agent không được bỏ qua lệnh xoá: thiếu dữ liệu thì tạo lại qua UI rồi xoá; bị
+  từ chối thì hỏi operator. Màn hình mở ra khi agent xử lý GOAL được khôi phục bằng chính địa chỉ.
+
 ## Mới trong v3.1.3: làm trọn từng luồng, xoá từ trong ra ngoài
 
 - Hộp thoại nối tiếp nhau (confirm → alert "Đã xoá" → ...) được xử lý lần lượt tới khi hết, không
@@ -104,7 +121,7 @@ Sau mỗi lượt chạy, kiểm tra mục **Ownership** trong `summary.md`:
 - Phase late: sửa → xoá các hàng trong trang (icon xoá bình luận, file) → xoá cả bản ghi của trang
   ("Delete / Retract") → bulk. Trước đây xoá cả vuln trước nên các nút xoá con không còn.
 - Nút/hộp thoại/route/goal reset hoặc wipe toàn bộ dữ liệu (`RESET DB`, `/system/reset`, `/seed`)
-  không bao giờ chạy (`blocked_system`). Lab muốn cho phép: `init --allow-system-reset`.
+  không bao giờ chạy (`blocked_system`). Từ v3.1.4: chạy ở cuối run (xem trên).
 
 ## Mới trong v3.1.1: không bỏ sót việc còn lại trước phase terminal
 

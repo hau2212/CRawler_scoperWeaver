@@ -35,7 +35,7 @@ import io
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, urljoin, unquote_plus
 
-VERSION = "3.1.3"
+VERSION = "3.1.4"
 
 # --------------------------------------------------------------------------
 # Keyword rules (English + Vietnamese). Matched against the accessible name.
@@ -85,9 +85,20 @@ SYSTEM_KILL_RE = re.compile(
     r"\b(reset|wipe|reseed|re-seed|seed|purge|truncate|drop|factory[- ]?reset|reinitiali[sz]e)\b[\w\s/&-]{0,24}?"
     r"\b(db|dbs|database|databases|all data|everything|system|application|app data|demo data|sample data|lab)\b"
     r"|\b(reset|wipe|reseed|seed)[\s_-]?(db|database)\b|\b(db|database)[\s_-]?(reset|wipe|reseed|seed)\b"
-    r"|x(?:óa|oá|oa) (toàn bộ|tất cả) dữ liệu|khôi phục dữ liệu (gốc|mặc định)|đặt lại (cơ sở )?dữ liệu", re.I)
+    r"|x(?:óa|oá|oa) (toàn bộ|tất cả) dữ liệu|khôi phục dữ liệu (gốc|mặc định)|đặt lại (cơ sở )?dữ liệu"
+    # v3.1.4: "Reset data", "Clear all data", Japanese/Chinese "initialize" (初期化 / 初始化 / 重置数据)
+    r"|\breset\s+(all\s+)?(the\s+)?data\b|\b(wipe|erase|clear)\s+(all|every)\s+(the\s+)?data\b"
+    r"|初期化|データ(を)?(リセット|消去|削除)|初始化|重置数据|khởi tạo lại dữ liệu", re.I)
 SYSTEM_PATH_RE = re.compile(r"(^|/)(system[/_-])?(reset|wipe|reseed|seed|purge|truncate|factory[-_]?reset|"
-                            r"reset[-_]?(db|database|data)|(db|database)[-_]?(reset|wipe|seed)|reinit)(/|$)", re.I)
+                            r"reset[-_]?(db|database|data)|(db|database)[-_]?(reset|wipe|seed)|reinit)"
+                            r"(\.\w{1,5})?(/|$|\?)", re.I)
+# a page or link whose address IS the wipe (/resetData.php, /admin/reset-db, #/system/reset): every
+# button there runs it. Stricter than SYSTEM_PATH_RE: /password/reset is not one (v3.1.4)
+SYSTEM_PAGE_RE = re.compile(r"(^|/)(system[/_-]?(reset|wipe|reseed|reinit|init)|factory[-_]?reset|"
+                            r"(reset|wipe|reseed|seed|purge|truncate|clear|reinit|init(iali[sz]e)?)[-_]?"
+                            r"(db|database|data|all[-_]?data|demo[-_]?data|lab)|"
+                            r"(db|database|data)[-_]?(reset|wipe|reseed|seed|purge|init|reinit))"
+                            r"(\.\w{1,5})?(/|$|\?)", re.I)
 
 # Default producers: data a flow may need -> pattern of actions that create it.
 SEED_PRODUCERS = {
@@ -116,16 +127,21 @@ SIBLING_ROLES = {"clickable", "link", "option", "treeitem", "row", "gridcell", "
 STATIC_EXT_RE = re.compile(
     r"\.(js|mjs|css|png|jpe?g|gif|svg|ico|woff2?|ttf|eot|map|webp|avif|mp4|webm|mp3|wav)(\?|$)", re.I)
 # Front-end asset folders (GET only): translation files, uploaded images without an
-# extension, framework bundles. Not APIs, only noise in the inventory.
+# extension, framework bundles. Kept in the inventory as `runtime-asset` (v3.1.4).
 STATIC_DIR_RE = re.compile(
     r"^/(assets|static|_next/static|build|dist|fonts|images|img|media|i18n|locales|webjars)/", re.I)
-# Realtime transport handshakes/polling (socket.io, SockJS, dev-server HMR): not APIs.
+# Realtime transport handshakes/polling (socket.io, SockJS, dev-server HMR): kept as APIs (v3.1.4).
 TRANSPORT_RE = re.compile(r"^/(socket\.io|sockjs(-node)?|__webpack_hmr|_next/webpack-hmr)(/|$)", re.I)
 
 
 def is_static(path, method="GET"):
-    return bool(STATIC_EXT_RE.search(path) or TRANSPORT_RE.match(path)
-                or (method in ("GET", "HEAD") and STATIC_DIR_RE.match(path)))
+    """A front-end asset (script, style, image, font fetched with GET). v3.1.4: assets stay in the
+    inventory (flagged `runtime-asset`); this only keeps them out of the crawl's own learning and of
+    the API targets read from the client code. A write is never an asset whatever its path ends with
+    (DELETE /api/attachments/photo.png), and realtime transport (socket.io) is an API like any other."""
+    if (method or "GET").upper() not in ("GET", "HEAD"):
+        return False
+    return bool(STATIC_EXT_RE.search(path) or STATIC_DIR_RE.match(path))
 
 REASONS = {
     # category: failed
@@ -158,6 +174,9 @@ ID_SEG_RE = [
     re.compile(r"^[A-Za-z0-9_\-]{20,}$"),
     re.compile(r"^[^@/]+@[^@/]+\.[a-z]{2,}$", re.I),
 ]
+# a record named by its uploaded file (attachments, photos, documents): /attachments/report.pdf (v3.1.4)
+FILE_SEG_RE = re.compile(r"^[^/.][^/]*\.(png|jpe?g|gif|webp|bmp|svg|ico|tiff?|heic|avif|pdf|docx?|xlsx?|pptx?|"
+                         r"odt|ods|rtf|zip|rar|7z|gz|tgz|mp3|mp4|m4a|wav|webm|mov|avi)$", re.I)
 
 
 def now():
@@ -181,6 +200,8 @@ def tpl_segment(seg):
             if r.pattern.startswith("^[A-Za-z0-9_") and not re.search(r"\d", seg):
                 return seg
             return "{id}"
+    if FILE_SEG_RE.match(seg):
+        return "{id}"
     return seg
 
 
@@ -270,6 +291,7 @@ def norm_name(name):
 LINE_RE = re.compile(r"^(?P<indent>\s*)-\s+(?P<body>.*)$")
 HEAD_RE = re.compile(r'^(?P<role>[a-zA-Z][\w-]*)(?:\s+"(?P<name>(?:[^"\\]|\\.)*)")?(?P<rest>.*)$')
 REF_RE = re.compile(r"\[ref=([a-z0-9]+)\]")
+REVEAL_ROLES = {"button", "link", "menuitem"}
 BOX_RE = re.compile(r"box[=:]\s*\[?\s*(-?[\d.]+)[,\s]+(-?[\d.]+)[,\s]+(-?[\d.]+)[,\s]+(-?[\d.]+)")
 
 
@@ -304,13 +326,27 @@ def parse_snapshot(text, hints=None):
         rest = hm.group("rest") or ""
         while stack and stack[-1][0] >= indent:
             stack.pop()
-        ancestors = [r for _, r in stack]
+        ancestors = [r for _, r, _, _ in stack]
         refm = REF_RE.search(rest)
         clickable = "cursor=pointer" in rest
+        boxm = BOX_RE.search(rest)
+        box = [float(x) for x in boxm.groups()] if boxm else None
+        # v3.1.4: a named control drawn with a zero-size box and no ref inside a visible row: it is
+        # shown only on hover (row actions: "Remove Member", a trash icon on a card) -> keep it with
+        # the row's ref so the engine can hover the row (or click it from the DOM)
+        reveal = None
+        if not refm and name.strip() and role in REVEAL_ROLES and "[disabled" not in rest \
+                and box is not None and (box[2] <= 1 or box[3] <= 1):
+            for _, _, r_, b_ in reversed(stack):
+                if b_ is not None and (b_[2] <= 1 or b_[3] <= 1):
+                    break                  # the container itself is not drawn: a hidden view, not a row
+                if r_ and b_:
+                    reveal = r_
+                    break
         # newer playwright-cli prints disabled controls WITHOUT a ref: keep them (ref None) so a
         # disabled submit button is known before its form is filled
-        if (refm or ("[disabled" in rest and role in INTERACTIVE_ROLES)) and (role in INTERACTIVE_ROLES or clickable):
-            boxm = BOX_RE.search(rest)
+        if (refm or reveal or ("[disabled" in rest and role in INTERACTIVE_ROLES)) \
+                and (role in INTERACTIVE_ROLES or clickable):
             valm = re.search(r"\]\s*:\s*(.+)$", rest)
             el = {
                 "value": (valm.group(1).strip().strip('"').strip("'") if valm else ""),
@@ -321,14 +357,16 @@ def parse_snapshot(text, hints=None):
                 "checked": "[checked" in rest,
                 "region": "chrome" if any(a in CHROME_ROLES for a in ancestors) else
                           ("dialog" if any(a in ("dialog", "alertdialog") for a in ancestors) else "main"),
-                "box": [float(x) for x in boxm.groups()] if boxm else None,
+                "box": box,
                 "_indent": indent,
             }
+            if reveal:
+                el["reveal"] = reveal
             order += 1
             elements.append(el)
             if role == "link":
                 last_link = el
-        stack.append((indent, role))
+        stack.append((indent, role, refm.group(1) if refm else None, box))
     annotate_unnamed(elements, hints)
     if elements and all(e["box"] for e in elements):
         elements.sort(key=lambda e: (round(e["box"][1] / 12.0), e["box"][0], e["order"]))
@@ -873,6 +911,13 @@ def classify(el, has_fields, scope, base_url):
     name = el["name"] or ""
     if SYSTEM_KILL_RE.search(name):
         return "system_kill"
+    if el["role"] == "link" and el.get("url") and not el["url"].startswith(("#", "javascript:")) \
+            and SYSTEM_PAGE_RE.search(urlsplit(urljoin(base_url, el["url"])).path):
+        return "system_kill"              # the link opens (or runs) the wipe page
+    if el["role"] != "link" and base_url and not CLOSE_RE.match(name) and el["region"] != "chrome":
+        bu = urlsplit(base_url)
+        if SYSTEM_PAGE_RE.search(bu.path) or SYSTEM_PAGE_RE.search("/" + bu.fragment.lstrip("#/").split("?")[0]):
+            return "system_kill"          # a button on the wipe page itself ("Reset / OK / Run")
     if el.get("synthetic") and el.get("hint") in ("next", "previous"):
         return "paginate"                 # an arrow icon: next/previous page
     if el["role"] == "link" and el.get("url"):
@@ -958,6 +1003,29 @@ def purge_recurring(S, rkey, keep):
         S.event("chrome_learned", control=rkey, purged=n)
 
 
+def defer_wipe(S, a, why):
+    """v3.1.4: a whole-application wipe (RESET DB, /resetData.php, its confirm dialog) is not blocked:
+    it runs at the very end of the run, after every other action and before the logout, so it
+    cannot destroy the data the rest of the crawl works on. `init --block-system-reset` skips it
+    instead; `--allow-system-reset` runs it where it is met."""
+    aid = a["id"]
+    S.remove_everywhere(aid)
+    if S.m.get("block_system_reset"):
+        a["status"], a["reason"] = "skipped", "blocked_system"
+        S.log_issue(aid, "blocked_system", why + ": skipped (init --block-system-reset)")
+        return
+    same = next((b["id"] for b in S.d["actions"].values() if b.get("system_kill") and b["id"] != aid
+                 and b.get("token") and b.get("token") == a.get("token")
+                 and b["status"] in ("deferred_terminal", "pending", "running", "done")), None)
+    if same:                               # the same footer link / button on every screen: once
+        a["status"], a["reason"] = "dup", same
+        return
+    a["status"], a["system_kill"] = "deferred_terminal", True
+    if aid not in S.d["terminal"]:
+        S.d["terminal"].append(aid)
+    S.event("system_deferred", action=aid, why=why[:120])
+
+
 def register_actions(S, sid, elements, base_url, from_action=None, force_stack=False):
     d, m = S.d, S.m
     st = d["states"][sid]
@@ -987,6 +1055,7 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
     in_flow = bool(flow) and m["strategy"] in ("bfs_dfs", "dfs", "coverage")
     in_late = m["phase"] in ("late",)
     sib_count, created, to_stack = {}, [], []
+    sib_first = {}
     stats = {"new": 0, "disabled": 0, "terminal": 0, "destructive": 0, "dup": 0,
              "sibling": 0, "out_of_scope": 0, "low": 0, "field": 0, "max_depth": 0}
     for el in elements:
@@ -1011,6 +1080,12 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
         }
         if el.get("synthetic"):
             a["synthetic"], a["hint"] = True, el.get("hint", "")
+        if el.get("reveal"):
+            # a hover-only row control belongs to THIS screen: the DOM scan of another screen (a
+            # single-page app keeps hidden views in the DOM) must not register it there again
+            a["reveal"] = True
+            d["global_seen"].setdefault(
+                f"hidden|{'link' if el['role'] == 'link' else 'button'}|{norm_name(el['name'])}", sid)
         d["actions"][aid] = a
         st["actions"].append(aid)
         created.append(aid)
@@ -1020,8 +1095,7 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
             a["status"] = "skipped"; a["reason"] = "out_of_scope"; stats["out_of_scope"] += 1
             continue
         if kind == "system_kill" and not m.get("allow_system_reset"):
-            a["status"] = "skipped"; a["reason"] = "blocked_system"
-            S.log_issue(aid, "blocked_system", "resets/wipes the whole application data: never executed")
+            defer_wipe(S, a, "resets/wipes the whole application data")
             continue
         # page chrome learned from repetition: the same control (role + name) seen on screens of
         # 3+ different URL templates is a toolbar/menu item (SPAs often have no banner landmark)
@@ -1062,8 +1136,10 @@ def register_actions(S, sid, elements, base_url, from_action=None, force_stack=F
         skey = (kind, tok if el["role"] == "link" else (el["role"], norm_name(el["name"])))
         skey = json.dumps(skey)
         sib_count[skey] = sib_count.get(skey, 0) + 1
+        sib_first.setdefault(skey, aid)
         if sib_count[skey] > m["limits"]["sibling_keep"]:
             a["status"] = "sibling"; stats["sibling"] += 1
+            d["actions"][sib_first[skey]]["rows"] = True   # repeated per row: a row control
             continue
         if kind == "terminal":
             a["status"] = "deferred_terminal"; d["terminal"].append(aid); stats["terminal"] += 1
@@ -1148,8 +1224,11 @@ def cmd_init(args):
             "scope": [s.strip() for s in args.scope.split(",") if s.strip()],
             "strategy": args.strategy, "destructive": args.destructive,
             "allow_password_change": args.allow_password_change or args.destructive == "free",
-            "allow_account_delete": bool(args.allow_account_delete),
+            # v3.1.4: free mode blocks nothing: account deletion runs too (the very last action)
+            "allow_account_delete": bool(args.allow_account_delete) or (
+                args.destructive == "free" and not getattr(args, "keep_account", False)),
             "allow_system_reset": bool(getattr(args, "allow_system_reset", False)),
+            "block_system_reset": bool(getattr(args, "block_system_reset", False)),
             "lab_captcha": args.lab_captcha, "epsilon": args.epsilon,
             "anon_sweep": not args.no_anon_sweep,
             "session": args.session or os.environ.get("ARTEX_CRAWL_SESSION") or f"crawl-{args.role}",
@@ -1457,8 +1536,7 @@ def cmd_hidden(args):
             elif kind == "out_of_scope":
                 a["status"] = "skipped"; a["reason"] = "out_of_scope"
             elif kind == "system_kill" and not S.m.get("allow_system_reset"):
-                a["status"] = "skipped"; a["reason"] = "blocked_system"
-                S.log_issue(aid, "blocked_system", "resets/wipes the whole application data: never executed")
+                defer_wipe(S, a, "resets/wipes the whole application data")
             else:
                 # hidden controls are tried after the visible ones of the same screen
                 S.d["low"].append(aid)
@@ -1505,6 +1583,10 @@ def restore_plan(S, sid):
         if s.get("anchor") or not s.get("parent_action"):
             break
         pa = s["parent_action"]
+        if (d["actions"].get(pa) or {}).get("role") == "goal":
+            # reached while the agent worked on an API target: that work has no control to click
+            # again, so this screen is opened by its own address (v3.1.4)
+            break
         chain.append(pa)
         cur = d["actions"][pa]["state"]
         guard += 1
@@ -1521,7 +1603,8 @@ def late_key(d, x):
     a = d["actions"][x]
     st = d["states"].get(a["state"]) or {}
     bucket = {"modify": 0, "destructive": 1, "bulk": 2}.get(a["kind"], 1)
-    return (bucket, -int(st.get("depth") or 0), a["state"], 0 if a.get("synthetic") else 1, a.get("created") or "")
+    row = a.get("synthetic") or a.get("reveal") or a.get("rows")     # v3.1.4: hover/repeated row controls too
+    return (bucket, -int(st.get("depth") or 0), a["state"], 0 if row else 1, a.get("created") or "")
 
 
 def pick_next(S):
@@ -1689,7 +1772,9 @@ def pick_next(S):
         # logout-like strictly last, and only ONE logout is executed per run
         said_ = lambda x: d["actions"][x]["name"] + " " + (d["actions"][x].get("dialog") or "")
         kills = [x for x in order if ACCOUNT_KILL_RE.search(said_(x))]
-        non_logout = [x for x in order if not LOGOUT_RE.search(said_(x)) and x not in kills]
+        wipes = [x for x in order if d["actions"][x].get("system_kill") and x not in kills]
+        non_logout = [x for x in order if not LOGOUT_RE.search(said_(x)) and x not in kills and x not in wipes]
+        non_logout += wipes             # whole-application wipes: after everything else, before the logout
         logouts = [x for x in order if LOGOUT_RE.search(said_(x))]
         for extra in logouts[1:] + kills[1:]:
             d["actions"][extra]["status"] = "dup"; d["actions"][extra]["reason"] = (logouts or kills)[0]
@@ -1723,7 +1808,8 @@ def pick_next(S):
                 if a.get("created", "") < since:
                     a["status"] = "skipped"; a["reason"] = "budget_exhausted"
                     continue
-                if a["kind"] in ("terminal", "destructive", "modify", "bulk", "out_of_scope"):
+                if a["kind"] in ("terminal", "out_of_scope", "system_kill") or a.get("system_kill") or (
+                        a["kind"] in ("destructive", "modify", "bulk") and m.get("destructive") != "free"):
                     a["status"] = "skipped"; a["reason"] = "skipped_session_terminating" \
                         if a["kind"] == "terminal" else "skipped_destructive"
                     continue
@@ -1880,8 +1966,8 @@ def find_element(elements, a):
     if not cands:
         return None, []
     el = cands[min(a.get("nth", 0), len(cands) - 1)]
-    if not el.get("ref"):                      # disabled copy without a ref: prefer a usable one
-        el = next((c for c in cands if c.get("ref")), el)
+    if not el.get("ref") and not el.get("reveal"):   # disabled copy without a ref: prefer a usable one
+        el = next((c for c in cands if c.get("ref") or c.get("reveal")), el)
     return el, cands
 
 
@@ -1894,6 +1980,10 @@ def cmd_locate(args):
         els = read_snapshot(args.snapshot, S.m.get("session"))
         el, cands = find_element(els, a)
         if el:
+            if not el.get("ref") and el.get("reveal"):
+                # shown only on hover: hover the row (engine), or click it from the DOM
+                print(f"REVEAL {el['reveal']} candidates={len(cands)}")
+                return
             print(f"REF {el['ref'] or '-'}" + (" DISABLED" if el["disabled"] or not el["ref"] else "") +
                   f" candidates={len(cands)}")
             return
@@ -2120,8 +2210,11 @@ def record_requests(S, text, aid, calls=None, parsed=None):
             continue
         method, url, status = mm.group("method"), mm.group("url"), (mm.group("status") or "").strip()
         sch, host, path, query, frag = url_parts(url)
-        if not host_in_scope(host, m["scope"]) or is_static(path, method) or path.startswith(GUARD_PROBE):
+        # v3.1.4: nothing of the target is dropped any more (assets, socket.io, fonts...): an asset
+        # is only flagged, so it does not count as a discovery for the crawl's own learning
+        if not host_in_scope(host, m["scope"]) or path.startswith(GUARD_PROBE):
             continue
+        asset = is_static(path, method)
         total += 1
         key, tp = api_key(method, url)
         code = int(status) if status.isdigit() else status or "?"
@@ -2142,9 +2235,14 @@ def record_requests(S, text, aid, calls=None, parsed=None):
                               "params": sorted(set(x.split("=", 1)[0] for x in query.split("&") if x))[:40],
                               "statuses": [code], "count": 1, "first_action": aid,
                               "actions": [aid] if aid else [],
-                              "source": "runtime-hidden-route" if a and (a.get("hidden_route") or (
+                              "source": "runtime-asset" if asset else
+                                        "runtime-hidden-route" if a and (a.get("hidden_route") or (
                                   d["states"].get(a["state"]) or {}).get("hidden_area")) else "runtime",
-                              "detail_file": f"req/{khash}.txt", "flow": a.get("flow") if a else None}
+                              "detail_file": None if asset else f"req/{khash}.txt",
+                              "flow": a.get("flow") if a else None}
+            if asset:
+                d["apis"][key]["asset"] = True
+                continue
             new.append((mm.group("idx"), key, code, f"req/{khash}.txt"))
             if a:
                 a["new_apis"] = a.get("new_apis", 0) + 1
@@ -2627,7 +2725,7 @@ def record_forms(S, items, sid):
             meth = (f.get("m") or "GET").upper()
             act = f.get("act") or ""
             sch, host, path, query, frag = url_parts(act)
-            if not host_in_scope(host, m["scope"]) or is_static(path, meth):
+            if not host_in_scope(host, m["scope"]):
                 continue
             params = [p for p in (f.get("ps") or []) if isinstance(p, str)][:40]
             if meth == "GET":
@@ -3756,7 +3854,7 @@ def build_inventory(d, m):
         base = (d["states"].get(a["state"]) or {}).get("url") or m["target"]
         full = href if re.match(r"^https?://", href) else urljoin(base, href)
         sch, host, path, query, frag = url_parts(full)
-        if not host_in_scope(host, m["scope"]) or is_static(path):
+        if not host_in_scope(host, m["scope"]):
             continue
         key, tp = api_key("GET", full)
         if ("GET", tp) in have:
@@ -4279,11 +4377,12 @@ def queue_residual_goals(S):
         if made >= RESIDUAL_CAP:
             break
         g = d["goals"][k]
-        if SYSTEM_PATH_RE.search(g["path"]) and not S.m.get("allow_system_reset"):
+        wipe = bool(SYSTEM_PATH_RE.search(g["path"])) and not S.m.get("allow_system_reset")
+        if wipe and S.m.get("block_system_reset"):
             if not g.get("blocked"):
                 g["blocked"] = "blocked_system"
                 S.event("goal_blocked", goal=k, reason="blocked_system")
-            continue                    # never handed to the agent: it would wipe the application
+            continue
         nouns = goal_nouns(g["path"])
         if not nouns:
             continue
@@ -4310,7 +4409,14 @@ def queue_residual_goals(S):
                          (f", probably around {d['states'][sid]['url']}" if bs else "") + "."),
         }
         d["states"][sid]["actions"].append(aid)
-        d.setdefault("help", []).append(aid)
+        if wipe:
+            # handed to the agent at the very end (before the logout): it may wipe the application
+            g["blocked"] = "deferred_terminal"
+            d["actions"][aid]["help_why"] = "(very end of the run: this may wipe the application) " + \
+                d["actions"][aid]["help_why"]
+            defer_wipe(S, d["actions"][aid], f"API target {k} looks like a whole-application wipe")
+        else:
+            d.setdefault("help", []).append(aid)
         made += 1
     if made:
         S.event("residual_goals", queued=made, missing=len(miss))
@@ -4366,8 +4472,8 @@ def apply_recon(S, data):
                 continue
             if m.get("login_url_re") and re.search(m["login_url_re"], "/" + r, re.I):
                 continue
-            if SYSTEM_PATH_RE.search("/" + r) and not m.get("allow_system_reset"):
-                continue
+            if SYSTEM_PATH_RE.search("/" + r) and m.get("block_system_reset"):
+                continue                       # opening it is a GET: its buttons are deferred (v3.1.4)
             url = (target.split("#")[0] + "#/" + r) if hash_routing else urljoin(origin + "/", r)
             ut = url_tpl(url)
             gk = "route|" + ut
@@ -4865,15 +4971,19 @@ def settle_dialogs(out, session, act, a, kind, phase, S0, h, res, label, rounds=
         accept = kind in ("destructive", "bulk", "terminal", "modify") or phase in ("late", "terminal")
         dm = re.search(r'DIALOG_OPEN \[(\w+|\?)\] "(.*?)" a browser dialog', h, re.S)
         typ, msg = (dm.group(1), dm.group(2)) if dm else ("?", "")
-        if msg and SYSTEM_KILL_RE.search(msg) and not S0.m.get("allow_system_reset"):
+        if msg and SYSTEM_KILL_RE.search(msg) and not S0.m.get("allow_system_reset") \
+                and not (phase == "terminal" and a.get("system_kill")):
             pw(session, "dialog-dismiss")
             with Store(out).locked() as S:
                 b = S.d["actions"][act]
-                S.remove_everywhere(act)
-                b["status"], b["reason"], b["dialog"] = "skipped", "blocked_system", msg[:120]
-                S.log_issue(act, "blocked_system", f"its dialog resets/wipes the application: {msg[:80]}")
-            res["line"] = f"RUN {label} -> its dialog wipes the application (\"{msg[:60]}\"): dismissed, never run"
+                b["dialog"] = msg[:120]
+                defer_wipe(S, b, f"its dialog resets/wipes the application: {msg[:80]}")
+                b["result"] = None
+            res["line"] = (f"RUN {label} -> its dialog wipes the application (\"{msg[:60]}\"): "
+                           + ("skipped" if S0.m.get("block_system_reset") else "runs at the very end"))
             return h, res
+        if msg and SYSTEM_KILL_RE.search(msg):
+            accept = True                     # the wipe itself, at the end of the run
         if a.get("synthetic") and not accept and typ in ("confirm", "prompt"):
             # an icon whose function the DOM did not tell: the confirm text does ("Delete this file?")
             later = "terminal" if (ACCOUNT_KILL_RE.search(msg) or TERMINAL_RE.search(msg)) else \
@@ -4920,7 +5030,8 @@ def confirm_in_page(out, session, act, kind, phase, S0, h, res, label, rounds=2)
             sid = d["states"][mres.group(2)].get("alias_of") or mres.group(2)
             cand = [d["actions"][x] for x in d["states"][sid]["actions"]]
         confirm = [c for c in cand if c["status"] in ("pending", "deferred_late")
-                   and not CLOSE_RE.match(c.get("name") or "") and not SYSTEM_KILL_RE.search(c.get("name") or "")
+                   and not CLOSE_RE.match(c.get("name") or "")
+                   and (phase == "terminal" or not SYSTEM_KILL_RE.search(c.get("name") or ""))
                    and ((c["region"] == "dialog" and c["role"] in ("button", "clickable", "menuitem")
                          and CONFIRM_BTN_RE.search(c.get("name") or ""))
                         # a row menu ("...") opened by the delete control: its own Delete item
@@ -4952,6 +5063,40 @@ def confirm_in_page(out, session, act, kind, phase, S0, h, res, label, rounds=2)
         h = h + "\n" + h2
         res["note"] = (res.get("note", "") + f" confirmed in page with {c['id']} \"{c['name'][:30]}\"").strip()
     return h
+
+
+REVEAL_JS = """row => {
+  const want = %s, nth = %d;
+  const t = v => (v || '').replace(/\\s+/g, ' ').trim().toLowerCase();
+  const names = x => [x.getAttribute('aria-label'), x.getAttribute('title'), x.textContent].map(t);
+  const all = [...row.querySelectorAll('button, a, [role=button], [role=menuitem], [onclick]')]
+    .filter(x => names(x).includes(want));
+  const c = all[Math.min(nth, all.length - 1)];
+  if (!c) return 'none';
+  c.dispatchEvent(new MouseEvent('mouseover', {bubbles: true}));
+  c.click();
+  return 'clicked';
+}"""
+
+
+def reveal_and_locate(out, session, act, a, cur, loc, settle):
+    """A control drawn only while its row is hovered (zero-size box, no ref): hover the row and
+    locate it again; if it still has no ref, click it from the DOM inside that row (v3.1.4).
+    Returns (ref, disabled, js_clicked)."""
+    row = loc.split()[1]
+    pw(session, "hover", row)
+    time.sleep(max(0.6, settle * 0.5))
+    take_snapshot(session, cur)
+    loc2 = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
+    ref, disabled = _ref_of(loc2)
+    if ref:
+        return ref, disabled, False
+    if not loc2.startswith("REVEAL"):
+        return None, False, False
+    row = loc2.split()[1]                  # the row was chosen by the action's nth already
+    want = " ".join((a["name"] or "").split()).lower()
+    rc, o = pw(session, "eval", REVEAL_JS % (json.dumps(want), 0), row)
+    return None, False, rc == 0 and "clicked" in (o or "")
 
 
 def engine_step(out, nx):
@@ -4997,6 +5142,7 @@ def engine_step(out, nx):
                            f"{os.path.join(out, 'auth.json')}`, `CS session --event restored`, then `CS run` again.")
             return res
     how = ""
+    js_clicked = False
     # 1) navigate (a route read from the client code has no control on any screen: always open it)
     if nx.get("direct") and (a.get("route") or not nx.get("at_ok")):
         pw(session, "goto", nx["direct"])
@@ -5010,6 +5156,10 @@ def engine_step(out, nx):
                 # only a lost session justifies a relogin (a drifted screen does not: it costs ~10 s)
                 _captured(cmd_relogin, argparse.Namespace(out=out))
                 r = _captured(cmd_restore, argparse.Namespace(out=out, to=nx["state"], action=act))
+                if r.startswith("SESSION_LOST") and a.get("system_kill"):
+                    # a plain server page (/resetData.php) shows none of the app's login marks: the
+                    # restore did reach it after a fresh login, so go on (v3.1.4)
+                    r = "MATCH page without the login marker"
             if not r.startswith("MATCH"):
                 if a.get("retries", 0) < 1:
                     with Store(out).locked() as S:
@@ -5024,18 +5174,20 @@ def engine_step(out, nx):
             take_snapshot(session, cur)       # the last harvest's snapshot is still fresh otherwise
         loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
         ref, disabled = _ref_of(loc)
-        if not ref:
+        if not ref and not loc.startswith("REVEAL"):
             take_snapshot(session, cur)
             loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
             ref, disabled = _ref_of(loc)
-        if not ref:
+        if not ref and loc.startswith("REVEAL"):
+            ref, disabled, js_clicked = reveal_and_locate(out, session, act, a, cur, loc, settle)
+        if not ref and not js_clicked:
             # hidden in a long page / lazy list: scroll, look again
             pw(session, "eval", "window.scrollTo(0, document.body.scrollHeight)")
             time.sleep(0.8)
             take_snapshot(session, cur)
             loc = _captured(cmd_locate, argparse.Namespace(out=out, action=act, snapshot=cur))
             ref, disabled = _ref_of(loc)
-        if not ref:
+        if not ref and not js_clicked:
             prod = recreate_then_retry(out, act)
             if prod:
                 res["line"] = f"RUN {label} -> control gone (row deleted?): re-create data with {prod}, then retry"
@@ -5046,7 +5198,9 @@ def engine_step(out, nx):
         is_form = kind in FORM_KINDS or (kind in ("subgoal", "modify") and orig_kind == "submit")
         if not is_form and kind in ("modify", "subgoal", "flow") and disabled:
             is_form = True                     # e.g. 'Continue' enabled only once a radio/field is set
-        if kind == "search":
+        if js_clicked:
+            how = "click (row control shown on hover: DOM click)"
+        elif kind == "search":
             pw(session, "fill", ref, field_value(S0.m, {"name": "search", "role": "searchbox"}, 0, ""))
             pw(session, "press", "Enter")
             how = "search"
@@ -5148,6 +5302,23 @@ def engine_step(out, nx):
     rline = next((l for l in h.splitlines() if l.startswith("RESULT")), "RESULT ?")
     res["line"] = (f"RUN {label} ({how}) -> {rline[7:].split(' url=')[0]}" +
                    (f" | + {'; '.join(new)}" if new else "") + (f" | produced {','.join(made)}" if made else ""))
+    if (a.get("system_kill") or kind == "system_kill") and wrote:
+        with Store(out).locked() as S:
+            # after a wipe nothing goes back to the crawl: the data it would work on is gone
+            S.m["late_reloop"] = True
+            S.m["wiped"] = True
+    if re.search(r"^SESSION LOST", h, re.M) and (a.get("system_kill") or kind == "system_kill") and wrote:
+        # the wipe removed the session (and maybe the account): the run is over, do not log in again
+        with Store(out).locked() as S:
+            S.m["logged_out"] = True
+            S.m["logged_out_ts"] = now()
+            for x in list(S.d["terminal"]):
+                b = S.d["actions"][x]
+                if b["status"] == "deferred_terminal" and not b.get("system_kill"):
+                    b["status"], b["reason"] = "dup", f"session ended by the wipe {act}"
+            S.event("session_ended_by_wipe", action=act)
+        res["note"] = "the wipe ended the session (expected at the end of the run)"
+        return res
     if re.search(r"^SESSION LOST", h, re.M):
         _captured(cmd_session, argparse.Namespace(out=out, event="lost", action=act))
         r = _captured(cmd_relogin, argparse.Namespace(out=out))
@@ -5327,8 +5498,12 @@ def main():
                         "flows still run depth-first")
     s.add_argument("--destructive", default="late", choices=["late", "skip", "inline", "free"])
     s.add_argument("--allow-password-change", action="store_true")
+    s.add_argument("--block-system-reset", action="store_true",
+                   help="skip whole-application wipes (default: they run at the very end, before the logout)")
+    s.add_argument("--keep-account", action="store_true",
+                   help="free mode: do not run account deletion (default in free mode: the very last action)")
     s.add_argument("--allow-system-reset", action="store_true",
-                   help="lab only: allow controls/targets that reset or wipe the whole application data")
+                   help="run whole-application wipes where they are met (default: deferred to the very end)")
     s.add_argument("--allow-account-delete", action="store_true",
                    help="free mode: run 'delete account' as the very last action (after logout + relogin)")
     s.add_argument("--lab-captcha", default="deny", choices=["deny", "allow"],
