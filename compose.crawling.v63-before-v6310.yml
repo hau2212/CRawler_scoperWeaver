@@ -1,4 +1,0 @@
-services:
-  artex:
-    volumes:
-      - /home/duykhuong/artex-build/artex-v6.3:/app/artex:ro
