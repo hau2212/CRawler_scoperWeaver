@@ -147,13 +147,10 @@ Mỗi target một project, tạo một lần:
 
 ```bash
 # Lab được phép tạo/sửa/xoá mọi dữ liệu
-op project-add --id PRJ-JUICE-SHOP --target http://host.docker.internal:5000 --write-policy lab_full
-
-# Site thật: chỉ đọc, chỉ cho POST tới trang đăng nhập
-op project-add --id PRJ-SITE --target https://app.example.com --post-path /login
+op project-add --id <Project_ID (e.g. PRJ-001)> --target <Web_URL> --write-policy lab_full
 
 op project-list                 # xem các project
-op project-remove --id PRJ-SITE # xoá project
+op project-remove --id <Project_ID> # xoá project
 ```
 
 | Chính sách | Ý nghĩa |
